@@ -198,8 +198,7 @@ const ReaderProfile = () => {
       if (response.ok) {
         const data = await response.json();
         if (data.success && data.reviews) {
-          const readerUid = `reader_${currentUser.uid}`;
-          const review = data.reviews.find(r => r.userId === readerUid);
+          const review = data.reviews.find(r => r.isOwnReview);
 
           if (review) {
             setUserReview(review);

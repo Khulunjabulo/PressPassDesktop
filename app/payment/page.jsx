@@ -1,8 +1,21 @@
 'use client';
 
 import { useState, useEffect, useRef, Suspense } from 'react';
-import { CreditCard, Smartphone, Wallet, ArrowLeft, CheckCircle, XCircle, Loader2, Mail, Edit2 } from 'lucide-react';
+import { CreditCard, ArrowLeft, CheckCircle, XCircle, Loader2, Mail, Edit2 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
+
+function getSafeReturnUrl(candidate, origin) {
+  if (typeof candidate !== 'string' || !candidate.trim()) return null;
+
+  try {
+    const url = new URL(candidate, origin);
+    if (url.origin !== origin) return null;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return null;
+  }
+}
 
 function PaymentPageContent({ 
   amount: propAmount,
@@ -21,6 +34,9 @@ function PaymentPageContent({
   const currency = searchParams?.get('currency') || propCurrency;
   const description = searchParams?.get('description') || propDescription || 'Payment';
   const returnUrlParam = searchParams?.get('returnUrl') || returnUrl;
+  const displayReturnUrl = typeof window !== 'undefined'
+    ? getSafeReturnUrl(returnUrlParam, window.location.origin)
+    : null;
   
   let metadata = propMetadata || {};
   try {
@@ -32,7 +48,6 @@ function PaymentPageContent({
     console.warn('Failed to parse metadata:', e);
   }
 
-  const [selectedMethod, setSelectedMethod] = useState('card');
   const [loading, setLoading] = useState(false);
   const [paymentStatus, setPaymentStatus] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
@@ -40,8 +55,13 @@ function PaymentPageContent({
   const [elements, setElements] = useState(null);
   const [clientSecret, setClientSecret] = useState(null);
   const [paymentIntentId, setPaymentIntentId] = useState(null);
+  const [serverAmount, setServerAmount] = useState(null);
+  const [serverCurrency, setServerCurrency] = useState(null);
+  const [availableWallets, setAvailableWallets] = useState({ applePay: false, googlePay: false });
   const [activatingAd, setActivatingAd] = useState(false);
   const [activationError, setActivationError] = useState(null);
+  const displayAmount = serverAmount ?? amount;
+  const displayCurrency = serverCurrency ?? currency;
   
   // Email fields
   const [userEmail, setUserEmail] = useState('');
@@ -51,33 +71,8 @@ function PaymentPageContent({
   const [sendingInvoice, setSendingInvoice] = useState(false);
   
   const paymentElementRef = useRef(null);
-
-  const paymentMethods = [
-    {
-      id: 'card',
-      name: 'Card Payment',
-      icon: CreditCard,
-      description: 'Visa, Mastercard, American Express',
-      supported: true,
-      stripeType: ['card']
-    },
-    {
-      id: 'google_pay',
-      name: 'Google Pay',
-      icon: Smartphone,
-      description: 'Fast & secure payment',
-      supported: true,
-      stripeType: ['card', 'google_pay']
-    },
-    {
-      id: 'apple_pay',
-      name: 'Apple Pay',
-      icon: Wallet,
-      description: 'Pay with Apple devices',
-      supported: true,
-      stripeType: ['card', 'apple_pay']
-    }
-  ];
+  const expressCheckoutRef = useRef(null);
+  const walletPaymentHandlerRef = useRef(null);
 
   // Get user email from localStorage (from sign-in)
   useEffect(() => {
@@ -131,7 +126,7 @@ function PaymentPageContent({
       
       const response = await fetch('/api/create-payment-intent', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...await getAuthorizationHeaders() },
         body: JSON.stringify({
           amount: parseFloat(amount),
           currency: currency.toLowerCase(),
@@ -151,6 +146,8 @@ function PaymentPageContent({
         });
         setClientSecret(data.clientSecret);
         setPaymentIntentId(data.paymentIntentId);
+        setServerAmount(data.amount);
+        setServerCurrency(data.currency);
       } else {
         throw new Error(data.error || 'Failed to create payment intent');
       }
@@ -194,6 +191,10 @@ function PaymentPageContent({
     
     try {
       const paymentElement = elements.create('payment', {
+        wallets: {
+          applePay: 'never',
+          googlePay: 'never',
+        },
         layout: {
           type: 'accordion',
           defaultCollapsed: false,
@@ -238,6 +239,49 @@ function PaymentPageContent({
     };
   }, [elements]);
 
+  useEffect(() => {
+    if (!elements || expressCheckoutRef.current) return;
+
+    try {
+      const expressCheckoutElement = elements.create('expressCheckout', {
+        paymentMethods: {
+          applePay: 'auto',
+          googlePay: 'auto',
+        },
+        buttonType: {
+          applePay: 'buy',
+          googlePay: 'buy',
+        },
+        layout: {
+          maxColumns: 2,
+          maxRows: 1,
+          overflow: 'auto',
+        },
+      });
+
+      expressCheckoutRef.current = expressCheckoutElement;
+      expressCheckoutElement.mount('#express-checkout-mount');
+      expressCheckoutElement.on('ready', (event) => {
+        setAvailableWallets({
+          applePay: Boolean(event.availablePaymentMethods?.applePay),
+          googlePay: Boolean(event.availablePaymentMethods?.googlePay),
+        });
+      });
+      expressCheckoutElement.on('confirm', (event) => walletPaymentHandlerRef.current?.(event));
+    } catch (error) {
+      console.error('Failed to initialize express checkout:', error);
+      setErrorMessage('Failed to initialize Apple Pay and Google Pay.');
+    }
+
+    return () => {
+      if (expressCheckoutRef.current) {
+        expressCheckoutRef.current.unmount();
+        expressCheckoutRef.current.destroy();
+        expressCheckoutRef.current = null;
+      }
+    };
+  }, [elements]);
+
   // Send invoice email after successful payment
   const sendInvoice = async (paymentData) => {
     try {
@@ -246,7 +290,7 @@ function PaymentPageContent({
 
       const response = await fetch('/api/send-invoice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...await getAuthorizationHeaders() },
         body: JSON.stringify({
           email: invoiceEmail,
           company: companyName,
@@ -272,6 +316,91 @@ function PaymentPageContent({
       setSendingInvoice(false);
     }
   };
+
+  const completePayment = async (paymentIntent) => {
+    if (paymentIntent?.status !== 'succeeded') {
+      throw new Error(`Payment not completed. Status: ${paymentIntent?.status || 'unknown'}`);
+    }
+
+    const verifyResponse = await fetch('/api/verify-payment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...await getAuthorizationHeaders() },
+      body: JSON.stringify({ paymentIntentId: paymentIntent.id }),
+    });
+    const verifyData = await verifyResponse.json();
+    if (!verifyResponse.ok || !verifyData.success || !verifyData.verified) {
+      throw new Error(verifyData.error || 'Payment verification failed');
+    }
+
+    setPaymentStatus('success');
+    await sendInvoice({
+      paymentIntentId: paymentIntent.id,
+      amount: verifyData.amount,
+      currency: verifyData.currency,
+      metadata: verifyData.metadata
+    });
+
+    if (metadata.type === 'ad_space') {
+      await activateAd(paymentIntent.id);
+    }
+
+    if (onSuccess) {
+      onSuccess({
+        paymentIntentId: paymentIntent.id,
+        amount: verifyData.amount,
+        currency: verifyData.currency,
+        metadata: verifyData.metadata
+      });
+    }
+
+    if (displayReturnUrl) {
+      setTimeout(() => {
+        const successUrl = new URL(displayReturnUrl, window.location.origin);
+        successUrl.searchParams.set('payment', 'success');
+        successUrl.searchParams.set('id', paymentIntent.id);
+        window.location.assign(successUrl.toString());
+      }, 3000);
+    }
+  };
+
+  const handleWalletPayment = async (event) => {
+    if (!stripe || !elements) {
+      event?.paymentFailed({ reason: 'fail', message: 'Payment form is not ready.' });
+      return;
+    }
+    if (!invoiceEmail || !invoiceEmail.includes('@')) {
+      const message = 'Please enter a valid email address for the invoice.';
+      setErrorMessage(message);
+      event?.paymentFailed({ reason: 'fail', message });
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setErrorMessage('');
+      const { error: submitError } = await elements.submit();
+      if (submitError) throw new Error(submitError.message);
+
+      const { error, paymentIntent } = await stripe.confirmPayment({
+        elements,
+        redirect: 'if_required',
+        confirmParams: {
+          return_url: new URL(displayReturnUrl || '/payment/success', window.location.origin).toString(),
+        },
+      });
+      if (error) throw new Error(error.message);
+      await completePayment(paymentIntent);
+    } catch (error) {
+      console.error('Express checkout failed:', error);
+      setPaymentStatus('error');
+      const message = error.message || 'Wallet payment failed.';
+      setErrorMessage(message);
+      event?.paymentFailed({ reason: 'fail', message });
+    } finally {
+      setLoading(false);
+    }
+  };
+  walletPaymentHandlerRef.current = handleWalletPayment;
 
   // Handle payment submission
   const handlePayment = async () => {
@@ -301,7 +430,7 @@ function PaymentPageContent({
         elements,
         redirect: 'if_required',
         confirmParams: {
-          return_url: returnUrlParam || window.location.origin + '/payment/success',
+          return_url: new URL(displayReturnUrl || '/payment/success', window.location.origin).toString(),
         },
       });
       
@@ -310,60 +439,7 @@ function PaymentPageContent({
         throw new Error(error.message);
       }
       
-      console.log('📊 [PAYMENT-PAGE] Payment intent status:', paymentIntent.status);
-      
-      if (paymentIntent.status === 'succeeded') {
-        console.log('✅ [PAYMENT-PAGE] Payment succeeded! Payment ID:', paymentIntent.id);
-        
-        // Verify payment
-        console.log('🔍 [PAYMENT-PAGE] Verifying payment with server...');
-        const verifyResponse = await fetch('/api/verify-payment', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ paymentIntentId: paymentIntent.id }),
-        });
-        
-        const verifyData = await verifyResponse.json();
-        console.log('📥 [PAYMENT-PAGE] Verification response:', verifyData);
-        
-        if (verifyData.success && verifyData.verified) {
-          setPaymentStatus('success');
-          
-          // Send invoice email
-          await sendInvoice({
-            paymentIntentId: paymentIntent.id,
-            amount: verifyData.amount,
-            currency: verifyData.currency,
-            metadata: verifyData.metadata
-          });
-          
-          // If this is an ad payment, activate the ad
-          if (metadata.type === 'ad_space') {
-            console.log('🎯 [PAYMENT-PAGE] This is an ad payment, activating ad...');
-            await activateAd(paymentIntent.id);
-          }
-          
-          if (onSuccess) {
-            onSuccess({
-              paymentIntentId: paymentIntent.id,
-              amount: verifyData.amount,
-              currency: verifyData.currency,
-              metadata: verifyData.metadata
-            });
-          }
-          
-          // Redirect after delay
-          if (returnUrlParam) {
-            setTimeout(() => {
-              window.location.href = returnUrlParam + '?payment=success&id=' + paymentIntent.id;
-            }, 3000);
-          }
-        } else {
-          throw new Error('Payment verification failed');
-        }
-      } else {
-        throw new Error(`Payment not completed. Status: ${paymentIntent.status}`);
-      }
+      await completePayment(paymentIntent);
       
     } catch (error) {
       console.error('🚨 [PAYMENT-PAGE] Payment error:', error);
@@ -391,7 +467,7 @@ const activateAd = async (paymentIntentId) => {
     
     const response = await fetch('/api/activate-ad-after-payment', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...await getAuthorizationHeaders() },
       body: JSON.stringify({
         paymentIntentId,
         uploadId
@@ -435,8 +511,8 @@ const activateAd = async (paymentIntentId) => {
   const handleBack = () => {
     if (onCancel) {
       onCancel();
-    } else if (returnUrlParam) {
-      window.location.href = returnUrlParam;
+    } else if (displayReturnUrl) {
+      window.location.assign(displayReturnUrl);
     } else {
       router.back();
     }
@@ -452,7 +528,7 @@ const activateAd = async (paymentIntentId) => {
           </div>
           <h2 className="text-2xl font-bold text-gray-900 mb-2">Payment Successful!</h2>
           <p className="text-gray-600 mb-4">
-            Your payment of {currency} {amount} has been processed successfully.
+            Your payment of {displayCurrency} {displayAmount} has been processed successfully.
           </p>
           
           {sendingInvoice && (
@@ -563,45 +639,12 @@ const activateAd = async (paymentIntentId) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Payment Methods */}
-          <div className="lg:col-span-1">
+        <div className="max-w-3xl mx-auto">
             <div className="bg-white rounded-lg shadow-md p-6">
-              <h3 className="text-lg font-semibold text-gray-900 mb-4">Payment Method</h3>
-              <div className="space-y-3">
-                {paymentMethods.map((method) => {
-                  const Icon = method.icon;
-                  return (
-                    <button
-                      key={method.id}
-                      onClick={() => method.supported && setSelectedMethod(method.id)}
-                      disabled={!method.supported || loading}
-                      className={`w-full p-4 rounded-lg border-2 transition-all ${
-                        selectedMethod === method.id
-                          ? 'border-blue-500 bg-blue-50'
-                          : 'border-gray-200 hover:border-gray-300'
-                      } ${
-                        !method.supported ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-                      }`}
-                    >
-                      <div className="flex items-center">
-                        <Icon className="w-6 h-6 text-gray-700 mr-3" />
-                        <div className="text-left flex-1">
-                          <div className="font-medium text-gray-900">{method.name}</div>
-                          <div className="text-xs text-gray-500">{method.description}</div>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Payment Form */}
-          <div className="lg:col-span-2">
-            <div className="bg-white rounded-lg shadow-md p-6">
-              <h3 className="text-lg font-semibold text-gray-900 mb-4">Payment Details</h3>
+              <h3 className="text-lg font-semibold text-gray-900 mb-2">Payment Details</h3>
+              <p className="text-sm text-gray-600 mb-4">
+                Choose an available method in the secure form. Apple Pay and Google Pay appear when supported by your device and browser.
+              </p>
               
               {/* Invoice Email Section */}
               <div className="bg-blue-50 rounded-lg p-4 mb-6">
@@ -686,7 +729,7 @@ const activateAd = async (paymentIntentId) => {
                 <div className="flex justify-between items-center pt-2 border-t border-gray-200">
                   <span className="text-lg font-semibold text-gray-900">Total Amount</span>
                   <span className="text-2xl font-bold text-blue-600">
-                    {currency} {amount}
+                    {displayCurrency} {displayAmount}
                   </span>
                 </div>
               </div>
@@ -698,6 +741,34 @@ const activateAd = async (paymentIntentId) => {
                 </div>
               )}
 
+              {/* Express Checkout wallets */}
+              <section className="mb-6 rounded-lg border border-gray-200 p-4">
+                <h4 className="mb-3 text-base font-semibold text-gray-900">
+                  Pay with Apple Pay or Google Pay
+                </h4>
+                <div className="mb-3 flex flex-wrap gap-2">
+                  <span className="rounded border border-gray-300 bg-white px-3 py-1 text-sm font-medium text-gray-800">
+                    Apple Pay
+                  </span>
+                  <span className="rounded border border-gray-300 bg-white px-3 py-1 text-sm font-medium text-gray-800">
+                    Google Pay
+                  </span>
+                </div>
+                {clientSecret && stripe && elements ? (
+                  <div id="express-checkout-mount" />
+                ) : (
+                  <p className="text-sm text-gray-500">
+                    Secure wallet checkout will be available when the payment form is ready.
+                  </p>
+                )}
+                {!availableWallets.applePay && !availableWallets.googlePay && (
+                    <p className="mt-2 text-xs text-gray-500">
+                      Wallet buttons appear when supported by this browser and device, and enabled for this Stripe account.
+                    </p>
+                )}
+              </section>
+
+              <h4 className="mb-3 text-base font-semibold text-gray-900">Other payment methods</h4>
               {/* Stripe Payment Element */}
               {clientSecret && stripe && elements ? (
                 <div className="mb-6">
@@ -724,7 +795,7 @@ const activateAd = async (paymentIntentId) => {
                 ) : (
                   <>
                     <CreditCard className="w-5 h-5 mr-2" />
-                    Pay {currency} {amount}
+                    Pay {displayCurrency} {displayAmount}
                   </>
                 )}
               </button>
@@ -736,7 +807,6 @@ const activateAd = async (paymentIntentId) => {
                 </p>
               </div>
             </div>
-          </div>
         </div>
       </div>
     </div>

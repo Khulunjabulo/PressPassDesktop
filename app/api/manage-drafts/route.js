@@ -2,6 +2,18 @@
 import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
+import { authenticateRequest } from '../../../lib/serverAuth';
+
+async function authorizePublisher(request, publisherId) {
+  const identity = await authenticateRequest(request, 'publisher');
+  if (identity.response) return { response: identity.response };
+  if (![identity.uid, identity.roleDocumentId].includes(publisherId)) {
+    return {
+      response: NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 }),
+    };
+  }
+  return { identity };
+}
 
 // POST handler - Publish a draft (move from drafts to articles collection)
 export async function POST(req) {
@@ -17,12 +29,18 @@ export async function POST(req) {
         { status: 400 }
       );
     }
+    const authorization = await authorizePublisher(req, publisherId);
+    if (authorization.response) return authorization.response;
 
     if (action !== 'publish') {
       return NextResponse.json(
         { success: false, error: 'Invalid action. Only "publish" is supported.' },
         { status: 400 }
       );
+    }
+    if (authorization.identity.profile.isVerified !== true &&
+        authorization.identity.profile.isApproved !== true) {
+      return NextResponse.json({ success: false, error: 'Publisher approval is required to publish' }, { status: 403 });
     }
 
     console.log('📤 Publishing draft:', draftId, 'for publisher:', publisherId);
@@ -95,6 +113,8 @@ export async function DELETE(req) {
         { status: 400 }
       );
     }
+    const authorization = await authorizePublisher(req, publisherId);
+    if (authorization.response) return authorization.response;
 
     console.log('🗑️ Deleting draft:', draftId, 'for publisher:', publisherId);
 
@@ -147,6 +167,8 @@ export async function GET(req) {
         { status: 400 }
       );
     }
+    const authorization = await authorizePublisher(req, publisherId);
+    if (authorization.response) return authorization.response;
 
     const db = getFirestoreDb();
     const publisherRef = db.collection('publishers').doc(publisherId);

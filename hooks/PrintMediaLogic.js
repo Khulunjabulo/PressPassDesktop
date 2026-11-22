@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 
 export default function usePrintMediaLogic() {
   const [submissionStatus, setSubmissionStatus] = useState(null);
@@ -32,19 +33,6 @@ export default function usePrintMediaLogic() {
       }
     }
   }, []);
-
-  // Create auth token for API calls
-  const getAuthToken = () => {
-    if (!currentUser) {
-      console.error("❌ No current user for auth token");
-      return null;
-    }
-    
-    // Generate auth token (in production, use proper JWT)
-    const token = currentUser.uid || `mock_token_${Date.now()}`;
-    console.log("🔑 Generated auth token preview:", token.substring(0, 20) + "...");
-    return token;
-  };
 
   // Convert form data to FormData for API submission
   const createFormData = (formDataObj) => {
@@ -113,18 +101,13 @@ export default function usePrintMediaLogic() {
 
     try {
       // Get auth token
-      const authToken = getAuthToken();
-      if (!authToken) {
-        throw new Error("Failed to generate authentication token");
-      }
+      const authorizationHeaders = await getAuthorizationHeaders();
 
       // Convert to FormData for proper file upload handling
       const formData = createFormData(formDataObj);
 
       // Prepare request headers
-      const headers = {
-        'Authorization': `Bearer ${authToken}`
-      };
+      const headers = authorizationHeaders;
 
       // Create request URL with publisher ID
       const url = `/api/publish-article?publisherId=${encodeURIComponent(currentUser.uid)}`;
@@ -204,7 +187,7 @@ export default function usePrintMediaLogic() {
       const response = await fetch(`/api/test-firebase?publisherId=${currentUser.uid}`, {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${getAuthToken()}`
+          ...await getAuthorizationHeaders()
         }
       });
 

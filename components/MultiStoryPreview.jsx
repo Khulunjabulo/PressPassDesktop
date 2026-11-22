@@ -10,6 +10,8 @@ import {
   Link, Type, Eye,
 } from 'lucide-react';
 import ImageCropper from './ImageCropper';
+import { sanitizeArticleHtml } from '../lib/sanitizeHtml';
+import { getAuthorizationHeaders } from '../lib/clientAuth';
 
 import {
   FashionMagazineLayout,
@@ -250,7 +252,7 @@ function RichEditor({ initialContent, onChange }) {
 
   useEffect(() => {
     if (editorRef.current && initialContent) {
-      editorRef.current.innerHTML = initialContent;
+      editorRef.current.innerHTML = sanitizeArticleHtml(initialContent);
       countWords();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -265,7 +267,7 @@ function RichEditor({ initialContent, onChange }) {
 
   const handleInput = useCallback(() => {
     countWords();
-    if (onChange && editorRef.current) onChange(editorRef.current.innerHTML);
+    if (onChange && editorRef.current) onChange(sanitizeArticleHtml(editorRef.current.innerHTML));
   }, [countWords, onChange]);
 
   const exec = (cmd, value = null) => {
@@ -418,7 +420,11 @@ function StoryCard({
       const blob     = await fetchRes.blob();
       const formData = new FormData();
       formData.append('imageFile', blob, `cropped_${Date.now()}.jpg`);
-      const response = await fetch('/api/upload-image', { method: 'POST', body: formData });
+      const response = await fetch('/api/upload-image', {
+        method: 'POST',
+        headers: await getAuthorizationHeaders(),
+        body: formData,
+      });
       const result   = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error || 'Cropped image upload failed');
       const newImages = [
@@ -767,10 +773,10 @@ function StoryCard({
                     className="text-sm text-gray-700 leading-relaxed article-preview-content"
                     style={{ maxHeight: '360px', overflowY: 'auto' }}
                     dangerouslySetInnerHTML={{
-                      __html: story.content
+                      __html: sanitizeArticleHtml(story.content)
                         ? story.content.length > 2000
-                          ? story.content.substring(0, 2000) + '<p class="text-gray-400 italic">… preview truncated</p>'
-                          : story.content
+                          ? sanitizeArticleHtml(story.content).substring(0, 2000) + '<p>… preview truncated</p>'
+                          : sanitizeArticleHtml(story.content)
                         : '<p class="text-gray-400 italic">No content</p>',
                     }}
                   />

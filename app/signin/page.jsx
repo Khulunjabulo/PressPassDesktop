@@ -392,12 +392,10 @@ export default function SignIn() {
   }, [router])
 
   useEffect(() => {
-    const enforceMobileRole = () => {
-      if (typeof window !== "undefined" && window.innerWidth < 768) setRole("reader")
+    const requestedRole = new URLSearchParams(window.location.search).get("role")
+    if (requestedRole === "reader" || requestedRole === "publisher") {
+      setRole(requestedRole)
     }
-    enforceMobileRole()
-    window.addEventListener("resize", enforceMobileRole)
-    return () => window.removeEventListener("resize", enforceMobileRole)
   }, [])
 
   useEffect(() => {
@@ -513,7 +511,7 @@ export default function SignIn() {
                 </button>
                 <button
                   onClick={() => { setRole("publisher"); setUnverifiedInfo(null); setError("") }}
-                  className={`hidden md:block flex-1 py-2 px-4 rounded-md text-center font-medium transition text-sm md:text-base ${
+                  className={`flex-1 py-2 px-4 rounded-md text-center font-medium transition text-sm md:text-base ${
                     role === "publisher" ? "bg-[#329ae1] text-white" : "text-black-600"
                   }`}
                 >

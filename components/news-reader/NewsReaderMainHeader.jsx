@@ -5,26 +5,19 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { auth } from '@/Firebase/firebase';
-import { getUserRole } from '@/Firebase/auth';
 import { useRouter } from 'next/navigation';
 import { Newspaper, LogOut, UserPlus, LogIn, Menu } from 'lucide-react';
 
 export default function MainHeader() {
   const [user, setUser] = useState(null);
-  const [role, setRole] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      if (currentUser) {
-        setUser(currentUser);
-        const fetchedRole = await getUserRole(currentUser.uid);
-        setRole(fetchedRole);
-      } else {
-        setUser(null);
-        setRole(null);
-      }
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
     });
 
     return () => unsubscribe();
@@ -33,14 +26,7 @@ export default function MainHeader() {
   const handleLogout = async () => {
     await signOut(auth);
     setUser(null);
-    setRole(null);
     router.push('/');
-  };
-
-  // FIX 2: Always route to /print-media — no signin/signup redirect logic
-  const handlePrintMediaClick = (e) => {
-    e.preventDefault();
-    router.push('/print-media');
   };
 
   return (
@@ -63,15 +49,7 @@ export default function MainHeader() {
 
         {/* Desktop Nav */}
         <nav className="hidden md:flex items-center gap-1 sm:gap-3 md:gap-4 text-white">
-          <button
-            onClick={handlePrintMediaClick}
-            className="hover:bg-white/10 px-2 py-1 rounded text-sm flex items-center gap-1 transition-colors"
-          >
-            <Newspaper size={18} />
-            <span className="font-medium">Print Media</span>
-          </button>
-
-          {user ? (
+          {authReady && user ? (
             <button
               onClick={handleLogout}
               className="hover:bg-white/10 px-2 py-1 rounded text-sm flex items-center gap-1 transition-colors"
@@ -79,8 +57,15 @@ export default function MainHeader() {
               <LogOut size={14} className="sm:w-4 sm:h-4" />
               <span className="text-xs sm:text-sm font-medium">Logout</span>
             </button>
-          ) : (
+          ) : authReady ? (
             <>
+              <Link
+                href="/print-media"
+                className="hover:bg-white/10 px-2 py-1 rounded text-sm flex items-center gap-1 transition-colors"
+              >
+                <Newspaper size={18} />
+                <span className="font-medium">Print Media</span>
+              </Link>
               <Link
                 href="/signup?role=reader"
                 className="hover:bg-white/10 px-2 py-1 rounded flex items-center gap-1 transition-colors"
@@ -97,7 +82,7 @@ export default function MainHeader() {
                 <span className="text-xs sm:text-sm font-medium">Login</span>
               </Link>
             </>
-          )}
+          ) : null}
         </nav>
 
         {/* Mobile Menu */}
@@ -108,18 +93,7 @@ export default function MainHeader() {
           {menuOpen && (
             <div className="absolute right-0 mt-2 w-48 bg-white rounded-md shadow-lg z-50">
               <div className="py-1">
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    router.push('/print-media');
-                  }}
-                  className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center"
-                >
-                  <Newspaper className="w-4 h-4 mr-2" />
-                  Print Media
-                </button>
-
-                {user ? (
+                {authReady && user ? (
                   <button
                     onClick={() => {
                       setMenuOpen(false);
@@ -130,8 +104,16 @@ export default function MainHeader() {
                     <LogOut className="w-4 h-4 mr-2" />
                     Logout
                   </button>
-                ) : (
+                ) : authReady ? (
                   <>
+                    <Link
+                      href="/print-media"
+                      onClick={() => setMenuOpen(false)}
+                      className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center"
+                    >
+                      <Newspaper className="w-4 h-4 mr-2" />
+                      Print Media
+                    </Link>
                     <Link href="/signup?role=reader">
                       <div className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center">
                         <UserPlus className="w-4 h-4 mr-2" />
@@ -145,7 +127,7 @@ export default function MainHeader() {
                       </div>
                     </Link>
                   </>
-                )}
+                ) : null}
               </div>
             </div>
           )}

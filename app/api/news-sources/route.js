@@ -1,6 +1,21 @@
-// app/api/news-sources/route.js — Optimized Version
+// app/api/news-sources/route.js — Optimized + cached version
+//
+// Same response shape and sorting as before: { success, newsources }.
+// What changed:
+//   - 60s in-memory cache, with one shared in-flight refresh (1000 visitors = 1 refresh, not 1000)
+//   - CDN cache headers so Vercel can serve most requests without running this function
+//   - if Firestore fails, stale data (up to 10 min old) is served instead of an error
+//   - error responses no longer include internal error text
 import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '@/lib/firebase-admin.js';
+
+export const runtime = 'nodejs';
+
+const CACHE_TTL_MS = 60 * 1000;
+const STALE_MAX_MS = 10 * 60 * 1000;
+
+let cache = { newsources: null, fetchedAt: 0 };
+let inflight = null;
 
 // ── Image resolver ───────────────────────────────────────────────────────────
 function resolveImageUrl(data) {
@@ -43,154 +58,228 @@ function formatTimeAgo(date) {
   }
 }
 
+// ── Build the full list from Firestore (the expensive part) ─────────────────
+async function buildNewsSources() {
+  const db = getFirestoreDb();
+
+  // 1️⃣  Fetch all active publishers in ONE read
+  const publishersSnap = await db
+    .collection('publishers')
+    .where('isActive', '==', true)
+    .get();
+
+  if (publishersSnap.empty) return [];
+
+  // 2️⃣  For every publisher, fetch the latest 1 article in parallel.
+  //     No status filter — articles may not have a 'status' field set.
+  //     Try createdAt ordering first, fall back to updatedAt, then unordered.
+  const failedPublishers = [];
+  const publishers = await Promise.all(
+    publishersSnap.docs.map(async (pubDoc) => {
+      const pub = pubDoc.data();
+
+      // Skip explicitly inactive publishers that slipped past the query
+      if (pub.hasOwnProperty('isActive') && !pub.isActive) return null;
+
+      let recentStory  = null;
+      let articleCount = 0;
+      let viewerCount  = Number.isFinite(pub.subscriberCount)
+        ? Math.max(0, pub.subscriberCount)
+        : null;
+      let lastPosted   = 'Just registered';
+
+      try {
+        const favoritesSnapshot = await db
+          .collection('publishers')
+          .doc(pubDoc.id)
+          .collection('subscribers')
+          .count()
+          .get();
+        viewerCount = favoritesSnapshot.data().count ?? viewerCount;
+      } catch (err) {
+        console.warn(`[news-sources] viewer count failed for ${pubDoc.id}:`, err.message);
+      }
+
+      try {
+        const articlesRef = db
+          .collection('publishers')
+          .doc(pubDoc.id)
+          .collection('articles');
+
+        // Get latest article — try createdAt, fall back to updatedAt, then plain limit
+        const latestSnap = await articlesRef
+          .orderBy('createdAt', 'desc')
+          .limit(1)
+          .get()
+          .catch(() =>
+            articlesRef
+              .orderBy('updatedAt', 'desc')
+              .limit(1)
+              .get()
+              .catch(() => articlesRef.limit(1).get())
+          );
+
+        // Count total articles (Admin SDK .count())
+        const countSnap = await articlesRef
+          .count()
+          .get()
+          .catch(() => null);
+
+        if (countSnap && typeof countSnap.data === 'function') {
+          articleCount = countSnap.data().count ?? latestSnap.size;
+        } else {
+          articleCount = latestSnap.size; // at least 0 or 1
+        }
+
+        // Build recentStory from the latest article doc
+        if (!latestSnap.empty) {
+          const doc      = latestSnap.docs[0];
+          const data     = doc.data();
+          const imageUrl = resolveImageUrl(data);
+
+          // Prefer createdAt, fall back to updatedAt for the "last posted" label
+          const articleDate =
+            data.createdAt?.toDate ? data.createdAt.toDate() :
+            data.updatedAt?.toDate ? data.updatedAt.toDate() :
+            null;
+
+          if (articleDate) lastPosted = formatTimeAgo(articleDate);
+
+          const rawTitle   = stripHtml(data.title || 'Untitled');
+          const rawSummary = stripHtml(
+            data.summary || data.metaDescription || data.content || ''
+          );
+
+          recentStory = {
+            id:          doc.id,
+            title:       rawTitle,
+            excerpt:     rawSummary.length > 150
+                           ? rawSummary.substring(0, 150).trim() + '...'
+                           : rawSummary || 'No preview available.',
+            url:         `/news-reader/article/${doc.id}?publisherId=${pubDoc.id}`,
+            imageUrl,
+            category:    data.category || 'General',
+            publishedAt: data.createdAt || data.updatedAt || null,
+          };
+        }
+      } catch (err) {
+        console.warn(`[news-sources] article fetch failed for ${pubDoc.id}:`, err.message);
+        failedPublishers.push(pubDoc.id);
+      }
+
+      return {
+        id:              pubDoc.id,
+        name:            pub.companyName    || 'Unnamed Publisher',
+        viewerCount,
+        city:            pub.city           || '',
+        logo:            pub.companyLogo    || null,
+        industry:        pub.industry       || 'General',
+        publicationType: pub.publicationType|| 'News',
+        audienceType:    pub.audienceType   || 'General',
+        website:         pub.companyWebsite || null,
+        description:     pub.description   || '',
+        articleCount,
+        lastPosted,
+        hasArticles: articleCount > 0,
+        recentStory,
+        createdAt: pub.createdAt || null,
+        isActive:  pub.isActive !== undefined ? pub.isActive : true,
+      };
+    })
+  );
+
+  if (failedPublishers.length > 0) {
+    throw new Error(`Article refresh failed for ${failedPublishers.length} publisher(s)`);
+  }
+  // 3️⃣  Remove nulls (inactive).
+  //     Sort: publishers with articles first, ordered by most-recent article date desc.
+  //     Publishers with no articles go last (they appear in Recommended, not the grid).
+  return publishers
+    .filter(Boolean)
+    .sort((a, b) => {
+      // No articles → always after publishers that have articles
+      if (a.hasArticles && !b.hasArticles) return -1;
+      if (!a.hasArticles && b.hasArticles)  return  1;
+
+      // Both have articles → sort by most recent article date
+      if (a.hasArticles && b.hasArticles) {
+        const getDate = (pub) => {
+          const p = pub.recentStory?.publishedAt;
+          if (!p) return new Date(0);
+          if (p.toDate) return p.toDate();
+          if (typeof p === 'string') return new Date(p);
+          return new Date(0);
+        };
+        return getDate(b) - getDate(a);
+      }
+
+      // Both have no articles → sort by publisher registration date
+      const dA = a.createdAt?.toDate ? a.createdAt.toDate() : new Date(0);
+      const dB = b.createdAt?.toDate ? b.createdAt.toDate() : new Date(0);
+      return dB - dA;
+    });
+}
+
+// ── Cache wrapper ────────────────────────────────────────────────────────────
+async function getNewsSources() {
+  const now = Date.now();
+  if (cache.newsources && now - cache.fetchedAt < CACHE_TTL_MS) {
+    return {
+      newsources: cache.newsources,
+      fallback: false,
+      remainingMs: STALE_MAX_MS - (now - cache.fetchedAt),
+    };
+  }
+
+  // Everyone who arrives during a refresh waits for the same single refresh
+  if (!inflight) {
+    inflight = buildNewsSources()
+      .then((newsources) => {
+        cache = { newsources, fetchedAt: Date.now() };
+        return { newsources, fallback: false, remainingMs: STALE_MAX_MS };
+      })
+      .finally(() => {
+        inflight = null;
+      });
+  }
+
+  try {
+    return await inflight;
+  } catch (error) {
+    const failedAt = Date.now();
+    if (cache.newsources && failedAt - cache.fetchedAt < STALE_MAX_MS) {
+      console.error('[news-sources] refresh failed, serving stale cache:', error.message);
+      return {
+        newsources: cache.newsources,
+        fallback: true,
+        remainingMs: STALE_MAX_MS - (failedAt - cache.fetchedAt),
+      };
+    }
+    throw error;
+  }
+}
+
 export async function GET() {
   try {
-    const db = getFirestoreDb();
+    const result = await getNewsSources();
+    const remainingSeconds = Math.max(0, Math.ceil(result.remainingMs / 1000));
+    const cdnFreshSeconds = Math.min(60, remainingSeconds);
+    const staleReuseSeconds = Math.min(300, remainingSeconds);
 
-    // 1️⃣  Fetch all active publishers in ONE read
-    const publishersSnap = await db
-      .collection('publishers')
-      .where('isActive', '==', true)
-      .get();
-
-    if (publishersSnap.empty) {
-      return NextResponse.json({ success: true, newsources: [] });
-    }
-
-    // 2️⃣  For every publisher, fetch the latest 1 article in parallel.
-    //     No status filter — articles may not have a 'status' field set.
-    //     Try createdAt ordering first, fall back to updatedAt, then unordered.
-    const publishers = await Promise.all(
-      publishersSnap.docs.map(async (pubDoc) => {
-        const pub = pubDoc.data();
-
-        // Skip explicitly inactive publishers that slipped past the query
-        if (pub.hasOwnProperty('isActive') && !pub.isActive) return null;
-
-        let recentStory  = null;
-        let articleCount = 0;
-        let lastPosted   = 'Just registered';
-
-        try {
-          const articlesRef = db
-            .collection('publishers')
-            .doc(pubDoc.id)
-            .collection('articles');
-
-          // Get latest article — try createdAt, fall back to updatedAt, then plain limit
-          const latestSnap = await articlesRef
-            .orderBy('createdAt', 'desc')
-            .limit(1)
-            .get()
-            .catch(() =>
-              articlesRef
-                .orderBy('updatedAt', 'desc')
-                .limit(1)
-                .get()
-                .catch(() => articlesRef.limit(1).get())
-            );
-
-          // Count total articles (Admin SDK .count())
-          const countSnap = await articlesRef
-            .count()
-            .get()
-            .catch(() => null);
-
-          if (countSnap && typeof countSnap.data === 'function') {
-            articleCount = countSnap.data().count ?? latestSnap.size;
-          } else {
-            articleCount = latestSnap.size; // at least 0 or 1
-          }
-
-          // Build recentStory from the latest article doc
-          if (!latestSnap.empty) {
-            const doc      = latestSnap.docs[0];
-            const data     = doc.data();
-            const imageUrl = resolveImageUrl(data);
-
-            // Prefer createdAt, fall back to updatedAt for the "last posted" label
-            const articleDate =
-              data.createdAt?.toDate ? data.createdAt.toDate() :
-              data.updatedAt?.toDate ? data.updatedAt.toDate() :
-              null;
-
-            if (articleDate) lastPosted = formatTimeAgo(articleDate);
-
-            const rawTitle   = stripHtml(data.title || 'Untitled');
-            const rawSummary = stripHtml(
-              data.summary || data.metaDescription || data.content || ''
-            );
-
-            recentStory = {
-              id:          doc.id,
-              title:       rawTitle,
-              excerpt:     rawSummary.length > 150
-                             ? rawSummary.substring(0, 150).trim() + '...'
-                             : rawSummary || 'No preview available.',
-              url:         `/news-reader/article/${doc.id}?publisherId=${pubDoc.id}`,
-              imageUrl,
-              category:    data.category || 'General',
-              publishedAt: data.createdAt || data.updatedAt || null,
-            };
-          }
-        } catch (err) {
-          console.warn(`[news-sources] article fetch failed for ${pubDoc.id}:`, err.message);
-        }
-
-        return {
-          id:              pubDoc.id,
-          name:            pub.companyName    || 'Unnamed Publisher',
-          city:            pub.city           || '',
-          logo:            pub.companyLogo    || null,
-          industry:        pub.industry       || 'General',
-          publicationType: pub.publicationType|| 'News',
-          audienceType:    pub.audienceType   || 'General',
-          website:         pub.companyWebsite || null,
-          description:     pub.description   || '',
-          articleCount,
-          lastPosted,
-          hasArticles: articleCount > 0,
-          recentStory,
-          createdAt: pub.createdAt || null,
-          isActive:  pub.isActive !== undefined ? pub.isActive : true,
-        };
-      })
+    return NextResponse.json(
+      { success: true, newsources: result.newsources },
+      {
+        headers: {
+          'Cache-Control': result.fallback
+            ? 'no-store'
+            : `public, s-maxage=${cdnFreshSeconds}, stale-while-revalidate=${staleReuseSeconds}`,
+        },
+      }
     );
-
-    // 3️⃣  Remove nulls (inactive).
-    //     Sort: publishers with articles first, ordered by most-recent article date desc.
-    //     Publishers with no articles go last (they appear in Recommended, not the grid).
-    const sorted = publishers
-      .filter(Boolean)
-      .sort((a, b) => {
-        // No articles → always after publishers that have articles
-        if (a.hasArticles && !b.hasArticles) return -1;
-        if (!a.hasArticles && b.hasArticles)  return  1;
-
-        // Both have articles → sort by most recent article date
-        if (a.hasArticles && b.hasArticles) {
-          const getDate = (pub) => {
-            const p = pub.recentStory?.publishedAt;
-            if (!p) return new Date(0);
-            if (p.toDate) return p.toDate();
-            if (typeof p === 'string') return new Date(p);
-            return new Date(0);
-          };
-          return getDate(b) - getDate(a);
-        }
-
-        // Both have no articles → sort by publisher registration date
-        const dA = a.createdAt?.toDate ? a.createdAt.toDate() : new Date(0);
-        const dB = b.createdAt?.toDate ? b.createdAt.toDate() : new Date(0);
-        return dB - dA;
-      });
-
-    return NextResponse.json({ success: true, newsources: sorted });
-
   } catch (error) {
     console.error('[news-sources] fatal error:', error);
     return NextResponse.json(
-      { success: false, error: 'Failed to fetch news sources', details: error.message },
+      { success: false, error: 'Failed to fetch news sources' },
       { status: 500 }
     );
   }

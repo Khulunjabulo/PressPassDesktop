@@ -1,6 +1,8 @@
 'use client'
 
 import React, { useState, useEffect } from 'react';
+import { sanitizeArticleHtml } from '@/lib/sanitizeHtml';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 import { 
   FileText, 
   Edit3, 
@@ -49,7 +51,7 @@ const usePublisherContent = (publisherId) => {
       const url = `/api/publish-article?publisherId=${publisherId}&type=both`;
       console.log('📡 Making request to:', url);
 
-      const response = await fetch(url);
+      const response = await fetch(url, { headers: await getAuthorizationHeaders() });
       
       console.log('📥 Response status:', response.status);
 
@@ -134,6 +136,7 @@ const usePublisherContent = (publisherId) => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            ...await getAuthorizationHeaders(),
           }
         }
       );
@@ -170,7 +173,8 @@ const usePublisherContent = (publisherId) => {
       const response = await fetch(
         `/api/publish-article?publisherId=${publisherId}&articleId=${articleId}`,
         {
-          method: 'DELETE'
+          method: 'DELETE',
+          headers: await getAuthorizationHeaders(),
         }
       );
 
@@ -206,7 +210,8 @@ const usePublisherContent = (publisherId) => {
       const response = await fetch(
         `/api/manage-drafts?publisherId=${publisherId}&draftId=${draftId}`,
         {
-          method: 'DELETE'
+          method: 'DELETE',
+          headers: await getAuthorizationHeaders(),
         }
       );
 
@@ -762,6 +767,7 @@ export default function EnhancedPublisherDashboard() {
 
       const response = await fetch(url, {
         method: 'POST',
+        headers: await getAuthorizationHeaders(),
         body: formData
       });
 
@@ -940,7 +946,7 @@ export default function EnhancedPublisherDashboard() {
             {/* Content */}
             <div 
               className="prose max-w-none text-justify leading-relaxed"
-              dangerouslySetInnerHTML={{ __html: article.content }}
+              dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }}
               style={{ 
                 fontFamily: '"Times New Roman", Times, serif',
                 lineHeight: '1.7',

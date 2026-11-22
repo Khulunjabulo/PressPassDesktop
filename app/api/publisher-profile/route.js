@@ -1,27 +1,15 @@
 // app/api/publisher-profile/route.js
 import { NextResponse } from 'next/server';
-import { getFirestoreDb, getAuth } from '../../../lib/firebase-admin';
+import { getFirestoreDb } from '../../../lib/firebase-admin';
+import { authenticateRequest } from '../../../lib/serverAuth';
 
 export async function GET(request) {
   console.log('🏢 Getting publisher profile...');
   
   try {
-    // Get authorization header
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      console.error('❌ No valid authorization header');
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const idToken = authHeader.split('Bearer ')[1];
-    
-    // Verify the token
-    console.log('🔍 Verifying ID token...');
-    const auth = getAuth();
-    const decodedToken = await auth.verifyIdToken(idToken);
-    const uid = decodedToken.uid;
-    
-    console.log('✅ Token verified for user:', uid);
+    const identity = await authenticateRequest(request, 'publisher');
+    if (identity.response) return identity.response;
+    const { uid } = identity;
 
     // Get publisher data from Firestore
     const db = getFirestoreDb();
@@ -36,7 +24,7 @@ export async function GET(request) {
       // Create default publisher profile with ALL required fields included
       const defaultProfile = {
         uid: uid,
-        email: decodedToken.email || '',
+        email: identity.decodedToken.email || '',
         companyName: '',
         industry: '',
         companyWebsite: '',
@@ -137,40 +125,67 @@ export async function PUT(request) {
   console.log('💾 Updating publisher profile...');
   
   try {
-    // Get authorization header
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      console.error('❌ No valid authorization header');
-      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const idToken = authHeader.split('Bearer ')[1];
-    
-    // Verify the token
-    console.log('🔍 Verifying ID token...');
-    const auth = getAuth();
-    const decodedToken = await auth.verifyIdToken(idToken);
-    const uid = decodedToken.uid;
-    
-    console.log('✅ Token verified for user:', uid);
+    const identity = await authenticateRequest(request, 'publisher');
+    if (identity.response) return identity.response;
+    const { uid } = identity;
 
     // Parse request body
     const updateData = await request.json();
+    if (!updateData || typeof updateData !== 'object' || Array.isArray(updateData)) {
+      return NextResponse.json({ success: false, error: 'Invalid profile data' }, { status: 400 });
+    }
     console.log('📥 Update data received:', Object.keys(updateData));
 
     // Get publisher data from Firestore
     const db = getFirestoreDb();
     const publisherUid = `publisher_${uid}`;
+    const publisherRef = db.collection('publishers').doc(publisherUid);
     
     console.log('📡 Updating publisher data in Firestore...');
     
     // Prepare update data (exclude undefined/null values, but allow empty strings)
+    const allowedFields = new Set([
+      'companyName', 'industry', 'companyWebsite', 'contactName', 'jobTitle', 'phone',
+      'publicationType', 'audienceType', 'monthlyReadership', 'profilePicture', 'companyLogo',
+      'companyDescription', 'address', 'city', 'foundedYear', 'employeeCount', 'dateOfBirth',
+      'idNumber', 'businessRegistrationNumber', 'vatNumber', 'publishingLicense',
+      'proofOfAddress', 'bankingDetails', 'staff',
+    ]);
     const cleanUpdateData = {};
-    Object.keys(updateData).forEach(key => {
-      if (updateData[key] !== undefined && updateData[key] !== null) {
-        cleanUpdateData[key] = updateData[key];
+    for (const [key, value] of Object.entries(updateData)) {
+      if (!allowedFields.has(key)) continue;
+      if (key === 'staff') {
+        if (!Array.isArray(value) || value.length > 50) {
+          return NextResponse.json({ success: false, error: 'Invalid staff list' }, { status: 400 });
+        }
+        cleanUpdateData.staff = value;
+      } else if (key === 'monthlyReadership') {
+        const readership = Number(value);
+        if (!Number.isSafeInteger(readership) || readership < 0) {
+          return NextResponse.json({ success: false, error: 'Invalid monthly readership' }, { status: 400 });
+        }
+        cleanUpdateData.monthlyReadership = readership;
+      } else {
+        if (typeof value !== 'string' || value.length > 500000) {
+          return NextResponse.json({ success: false, error: `Invalid ${key}` }, { status: 400 });
+        }
+        cleanUpdateData[key] = value;
       }
-    });
+    }
+    if (updateData.profileComplete === true) {
+      const currentProfile = await publisherRef.get();
+      const mergedProfile = { ...currentProfile.data(), ...cleanUpdateData };
+      const requiredFields = [
+        'companyName', 'contactName', 'jobTitle', 'dateOfBirth', 'idNumber',
+        'businessRegistrationNumber', 'publishingLicense', 'proofOfAddress',
+        'publicationType', 'audienceType',
+      ];
+      if (requiredFields.some((field) => typeof mergedProfile[field] !== 'string' || !mergedProfile[field].trim())) {
+        return NextResponse.json({ success: false, error: 'Complete all required profile fields first' }, { status: 400 });
+      }
+      cleanUpdateData.profileComplete = true;
+      cleanUpdateData.completedAt = new Date().toISOString();
+    }
 
     // Add update timestamp
     cleanUpdateData.updatedAt = new Date().toISOString();
@@ -179,11 +194,11 @@ export async function PUT(request) {
     console.log('📝 Clean update data:', cleanUpdateData);
 
     // Update the document
-    await db.collection('publishers').doc(publisherUid).update(cleanUpdateData);
+    await publisherRef.update(cleanUpdateData);
     console.log('✅ Publisher profile updated successfully');
 
     // Fetch and return updated data
-    const updatedDoc = await db.collection('publishers').doc(publisherUid).get();
+    const updatedDoc = await publisherRef.get();
     const updatedUserData = updatedDoc.data();
 
     // Log the updated required fields

@@ -2,9 +2,13 @@
 import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { deleteFromCloudinary } from '../../../lib/cloudinary';
+import { authenticateRequest } from '../../../lib/serverAuth';
 
 export async function DELETE(req) {
   try {
+    const identity = await authenticateRequest(req, 'publisher');
+    if (identity.response) return identity.response;
+
     const { searchParams } = new URL(req.url);
     const adId = searchParams.get('adId');
 
@@ -37,6 +41,12 @@ export async function DELETE(req) {
     }
 
     const adData = adDoc.data();
+    if (
+      adData.ownerUid !== identity.uid &&
+      ![identity.uid, identity.roleDocumentId].includes(adData.publisherId)
+    ) {
+      return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
+    }
 
     // Delete from Cloudinary if we have a public ID
     if (adData.cloudinaryPublicId) {

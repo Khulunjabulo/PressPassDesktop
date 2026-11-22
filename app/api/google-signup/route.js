@@ -1,7 +1,7 @@
 // app/api/google-signup/route.js
 import { NextResponse } from 'next/server';
 import { getFirestoreDb, getAuth } from '../../../lib/firebase-admin';
-import { OAuth2Client } from 'google-auth-library';
+import { verifyGoogleCredential } from '../../../lib/googleAuth';
 
 export async function POST(request) {
   console.log('🚀 Starting Google sign-up process...');
@@ -17,25 +17,15 @@ export async function POST(request) {
 
     // Verify Google ID token
     console.log('🔍 Verifying Google ID token...');
-    const client = new OAuth2Client(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID);
-
     let ticket;
     try {
-      ticket = await client.verifyIdToken({
-        idToken: credential,
-        audience: process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID,
-      });
+      ticket = await verifyGoogleCredential(credential);
     } catch (error) {
       console.error('❌ Failed to verify Google token:', error);
       return NextResponse.json({ success: false, error: 'Invalid Google token' }, { status: 400 });
     }
 
-    const payload = ticket.getPayload();
-    if (!payload) {
-      console.error('❌ No payload in Google token');
-      return NextResponse.json({ success: false, error: 'Invalid Google token' }, { status: 400 });
-    }
-
+    const payload = ticket;
     console.log('✅ Google token verified:', {
       email: payload.email,
       name: payload.name,

@@ -1,126 +1,117 @@
-// app/api/activate-ad-after-payment/route.js - SIMPLIFIED VERSION
 import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '@/lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
+import { authenticateRequest } from '@/lib/serverAuth';
 import Stripe from 'stripe';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 export async function POST(request) {
-  console.log('🚀 [ACTIVATE-AD] ========== STARTING AD ACTIVATION ==========');
-  
   try {
-    const body = await request.json();
-    console.log('📦 [ACTIVATE-AD] Request body:', JSON.stringify(body, null, 2));
-    
-    const { paymentIntentId, uploadId } = body;
+    const identity = await authenticateRequest(request, 'publisher');
+    if (identity.response) return identity.response;
 
-    // Validation
-    if (!paymentIntentId) {
-      console.error('❌ [ACTIVATE-AD] Missing paymentIntentId');
-      return NextResponse.json({
-        success: false,
-        error: 'Missing paymentIntentId'
-      }, { status: 400 });
+    const body = await request.json();
+    const { paymentIntentId, uploadId } = body || {};
+    if (typeof paymentIntentId !== 'string' || typeof uploadId !== 'string' || !paymentIntentId || !uploadId) {
+      return NextResponse.json({ success: false, error: 'Payment and upload IDs are required' }, { status: 400 });
     }
 
     const db = getFirestoreDb();
+    const pendingRef = db.collection('pendingAdUploads').doc(uploadId);
+    const pendingSnapshot = await pendingRef.get();
 
-    // 1. Verify payment with Stripe
-    console.log('🔍 [ACTIVATE-AD] Verifying payment with Stripe:', paymentIntentId);
-    const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
-    console.log('📊 [ACTIVATE-AD] Payment status:', paymentIntent.status);
-
-    if (paymentIntent.status !== 'succeeded') {
-      console.error('❌ [ACTIVATE-AD] Payment not successful:', paymentIntent.status);
-      return NextResponse.json({
-        success: false,
-        error: 'Payment not successful',
-        paymentStatus: paymentIntent.status
-      }, { status: 400 });
-    }
-
-    console.log('✅ [ACTIVATE-AD] Payment verified successfully');
-
-    // 2. Find the pending upload
-    if (uploadId) {
-      console.log('📄 [ACTIVATE-AD] Looking for pending upload:', uploadId);
-      
-      const pendingRef = db.collection('pendingAdUploads').doc(uploadId);
-      const pendingDoc = await pendingRef.get();
-
-      if (pendingDoc.exists) {
-        console.log('✅ [ACTIVATE-AD] Found pending upload');
-        const pendingData = pendingDoc.data();
-        
-        // Move to active ads
-        const activatedData = {
-          ...pendingData,
-          status: 'active',
-          paymentStatus: 'completed',
-          paymentIntentId: paymentIntentId,
-          paymentInfo: {
-            amount: paymentIntent.amount / 100,
-            amountInCents: paymentIntent.amount,
-            currency: paymentIntent.currency.toUpperCase(),
-            paidAt: Timestamp.now(),
-            stripeStatus: paymentIntent.status
-          },
-          activatedAt: Timestamp.now()
-        };
-
-        const adRef = await db.collection('adUploads').add(activatedData);
-        console.log('✅ [ACTIVATE-AD] Created ad in adUploads:', adRef.id);
-
-        // Delete from pending
-        await pendingRef.delete();
-        console.log('🗑️ [ACTIVATE-AD] Deleted from pendingAdUploads');
-
-        // Update payment record
-        const paymentsSnapshot = await db.collection('payments')
-          .where('paymentIntentId', '==', paymentIntentId)
-          .limit(1)
-          .get();
-
-        if (!paymentsSnapshot.empty) {
-          await paymentsSnapshot.docs[0].ref.update({
-            adUploadId: adRef.id,
-            adActivated: true,
-            activatedAt: Timestamp.now()
-          });
-          console.log('✅ [ACTIVATE-AD] Updated payment record');
+    if (!pendingSnapshot.exists) {
+      const activeSnapshot = await db.collection('adUploads').doc(uploadId).get();
+      if (activeSnapshot.exists) {
+        const activeAd = activeSnapshot.data();
+        if (activeAd.ownerUid === identity.uid && activeAd.paymentIntentId === paymentIntentId) {
+          return NextResponse.json({ success: true, message: 'Ad already activated', data: { adUploadId: uploadId } });
         }
-
-        console.log('🎉 [ACTIVATE-AD] ========== ACTIVATION COMPLETE ==========');
-
-        return NextResponse.json({
-          success: true,
-          message: 'Ad activated successfully',
-          data: {
-            adUploadId: adRef.id,
-            paymentIntentId,
-            status: 'active',
-            collection: 'adUploads'
-          }
-        });
       }
+      return NextResponse.json({ success: false, error: 'Pending ad upload not found' }, { status: 404 });
     }
 
-    console.error('❌ [ACTIVATE-AD] Upload not found');
-    return NextResponse.json({
-      success: false,
-      error: 'Upload not found'
-    }, { status: 404 });
+    const pendingAd = pendingSnapshot.data();
+    if (pendingAd.ownerUid !== identity.uid || pendingAd.paymentIntentId !== paymentIntentId) {
+      return NextResponse.json({ success: false, error: 'Payment does not belong to this upload' }, { status: 403 });
+    }
 
+    const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
+    if (
+      paymentIntent.status !== 'succeeded' ||
+      paymentIntent.metadata?.type !== 'ad_space' ||
+      paymentIntent.metadata?.ownerUid !== identity.uid ||
+      paymentIntent.metadata?.uploadId !== uploadId ||
+      paymentIntent.currency !== 'zar' ||
+      paymentIntent.amount !== Math.round(Number(pendingAd.paymentAmount) * 100)
+    ) {
+      return NextResponse.json({ success: false, error: 'Payment could not be verified for this ad' }, { status: 400 });
+    }
+
+    const paymentSnapshot = await db.collection('payments')
+      .where('paymentIntentId', '==', paymentIntentId)
+      .limit(1)
+      .get();
+    if (paymentSnapshot.empty || paymentSnapshot.docs[0].data().ownerUid !== identity.uid) {
+      return NextResponse.json({ success: false, error: 'Payment record not found' }, { status: 404 });
+    }
+
+    const activeRef = db.collection('adUploads').doc(uploadId);
+    await db.runTransaction(async (transaction) => {
+      const [currentPending, currentActive] = await Promise.all([
+        transaction.get(pendingRef),
+        transaction.get(activeRef),
+      ]);
+
+      if (!currentPending.exists) {
+        if (currentActive.exists && currentActive.data().ownerUid === identity.uid &&
+            currentActive.data().paymentIntentId === paymentIntentId) return;
+        throw new Error('Pending ad upload changed before activation');
+      }
+
+      const currentData = currentPending.data();
+      if (currentData.ownerUid !== identity.uid || currentData.paymentIntentId !== paymentIntentId) {
+        throw new Error('Pending ad upload ownership changed before activation');
+      }
+      if (currentActive.exists &&
+          (currentActive.data().ownerUid !== identity.uid ||
+           currentActive.data().paymentIntentId !== paymentIntentId)) {
+        throw new Error('An unrelated ad already uses this upload ID');
+      }
+
+      transaction.set(activeRef, {
+        ...currentData,
+        status: 'active',
+        paymentStatus: 'completed',
+        paymentInfo: {
+          amount: paymentIntent.amount / 100,
+          amountInCents: paymentIntent.amount,
+          currency: paymentIntent.currency.toUpperCase(),
+          paidAt: Timestamp.now(),
+          stripeStatus: paymentIntent.status,
+        },
+        activatedAt: Timestamp.now(),
+      });
+      transaction.delete(pendingRef);
+      transaction.update(paymentSnapshot.docs[0].ref, {
+        status: 'successful',
+        stripeStatus: paymentIntent.status,
+        adUploadId: uploadId,
+        adActivated: true,
+        activatedAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: 'Ad activated successfully',
+      data: { adUploadId: uploadId, paymentIntentId, status: 'active', collection: 'adUploads' },
+    });
   } catch (error) {
-    console.error('🚨 [ACTIVATE-AD] ========== ERROR ==========');
-    console.error('🚨 [ACTIVATE-AD] Error message:', error.message);
-    console.error('🚨 [ACTIVATE-AD] Error stack:', error.stack);
-
-    return NextResponse.json({
-      success: false,
-      error: error.message || 'Failed to activate ad'
-    }, { status: 500 });
+    console.error('Ad activation failed:', error);
+    return NextResponse.json({ success: false, error: 'Failed to activate ad' }, { status: 500 });
   }
 }
 

@@ -7,6 +7,7 @@ import UploadForm from "@/components/uploadForm";
 import usePrintMediaLogic from "@/hooks/PrintMediaLogic";
 import { useCurrentPublisher } from "@/hooks/useCurrentPublisher";
 import PrintMediaFooter from '@/components/UI/PrintMediaFooter';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 
 export default function Publisher() {
   const { submissionStatus } = usePrintMediaLogic();
@@ -17,10 +18,13 @@ export default function Publisher() {
   const handleManualArticleSubmit = async (formData) => {
     try {
       setArticleSubmissionStatus({ type: 'loading', message: 'Publishing article...' });
+      const authorizationHeaders = await getAuthorizationHeaders();
       const response = await fetch('/api/publish-article', {
         method: 'POST',
         body: formData instanceof FormData ? formData : JSON.stringify(formData),
-        headers: formData instanceof FormData ? {} : { "Content-Type": "application/json" }
+        headers: formData instanceof FormData
+          ? authorizationHeaders
+          : { 'Content-Type': 'application/json', ...authorizationHeaders }
       });
       const result = await response.json();
       if (result.success) {

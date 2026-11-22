@@ -5,6 +5,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { ArrowLeft, FileText, Clock, Globe, Building, Users, Calendar, Eye, Hash, Filter, Rss, ChevronLeft, ChevronRight } from 'lucide-react';
 import { usePublisherArticles } from '@/hooks/useNewsSources';
 import LikeButton from '@/components/LikeButton';
+import PublisherReviewSection from '@/components/reviews/PublisherReviewSection';
 import dynamic from 'next/dynamic';
 
 // Lazy load components for better performance
@@ -926,6 +927,8 @@ export default function PublisherArticlesPage() {
               className="border border-gray-300"
             />
           </div>
+
+          <PublisherReviewSection publisherId={params.publisherId} />
 
           {/* Footer */}
           <div className="border-t-2 border-black mt-8">

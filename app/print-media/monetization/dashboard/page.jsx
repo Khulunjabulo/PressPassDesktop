@@ -24,6 +24,7 @@ import { format, differenceInDays, isPast, isFuture, parseISO } from "date-fns";
 import Link from "next/link";
 import { useCurrentPublisher } from "@/hooks/useCurrentPublisher";
 import dynamic from 'next/dynamic';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 
 const AdPaymentForm = dynamic(() => import('@/components/AdPaymentForm'));
 
@@ -101,7 +102,8 @@ export default function Dashboard() {
         console.log('🔍 Fetching all ads for publisher:', currentPublisherId);
         
         const response = await fetch(
-          `/api/get-all-ads?publisherId=${currentPublisherId}`
+          `/api/get-all-ads?publisherId=${currentPublisherId}`,
+          { headers: await getAuthorizationHeaders() }
         );
 
         if (!response.ok) {
@@ -234,7 +236,8 @@ export default function Dashboard() {
 
     try {
       const response = await fetch(`/api/delete-ad?adId=${adId}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        headers: await getAuthorizationHeaders(),
       });
 
       const result = await response.json();

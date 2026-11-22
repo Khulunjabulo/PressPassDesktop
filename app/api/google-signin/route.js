@@ -1,7 +1,7 @@
 // app/api/google-signin/route.js
 import { NextResponse } from 'next/server';
 import { getFirestoreDb, getAuth } from '../../../lib/firebase-admin';
-import jwt from 'jsonwebtoken';
+import { verifyGoogleCredential } from '../../../lib/googleAuth';
 
 export async function POST(request) {
   console.log('🚀 Starting Google sign-in process...');
@@ -20,13 +20,11 @@ export async function POST(request) {
       return NextResponse.json({ success: false, error: 'Invalid role' }, { status: 400 });
     }
 
-    // Decode Google JWT token
-    console.log('🔍 Decoding Google JWT token...');
-    const decodedToken = jwt.decode(credential);
-    
-    if (!decodedToken) {
-      console.error('❌ Failed to decode Google token');
-      return NextResponse.json({ success: false, error: 'Invalid Google token' }, { status: 400 });
+    let decodedToken;
+    try {
+      decodedToken = await verifyGoogleCredential(credential);
+    } catch (error) {
+      return NextResponse.json({ success: false, error: 'Invalid Google token' }, { status: 401 });
     }
 
     console.log('✅ Google token decoded:', {

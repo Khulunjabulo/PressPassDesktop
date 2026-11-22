@@ -10,6 +10,7 @@ import PublisherFavoriteButton from '@/components/PublisherFavoriteButton';
 import TermsAndConditionsModal from '@/components/placeholder/TermsAndConditionsModal';
 import DesktopPreview from '@/components/placeholder/DesktopPreview';
 import MobilePreview from '@/components/placeholder/MobilePreview';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -198,7 +199,12 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
       const pricing = calculatePrice();
       const adData  = { ...formData, adType, dimensions, duration: pricing.days, startDate: new Date().toISOString(), endDate: new Date(Date.now() + pricing.days * 86400000).toISOString(), status: 'pending_payment', approved: false, createdAt: new Date().toISOString() };
       sessionStorage.setItem('pendingAdData', JSON.stringify(adData));
-      const meta = { type: 'ad_space', adType, duration: `${pricing.days} day${pricing.days > 1 ? 's' : ''}`, company: formData.company || 'N/A', contactEmail: formData.contactEmail };
+      const meta = {
+        type: 'ad_space',
+        product: 'display_ad',
+        durationDays: pricing.days,
+        adType,
+      };
       window.location.href = `/payment?${new URLSearchParams({ amount: pricing.total.toFixed(2), currency: 'ZAR', description: `Advertisement: ${adType} - ${pricing.days} day${pricing.days > 1 ? 's' : ''}`, metadata: JSON.stringify(meta), returnUrl: window.location.href })}`;
     } catch (err) {
       alert('Error: ' + err.message);
@@ -572,7 +578,11 @@ export default function NewsGrid({ articles }) {
       }
       if (!publisherId) throw new Error('No publisher ID found. Please log in again.');
 
-      const verifyRes  = await fetch('/api/verify-payment', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentIntentId }) });
+      const verifyRes  = await fetch('/api/verify-payment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...await getAuthorizationHeaders() },
+        body: JSON.stringify({ paymentIntentId }),
+      });
       if (!verifyRes.ok) throw new Error(`Verification failed: ${verifyRes.status}`);
       const verifyData = await verifyRes.json();
       if (!verifyData.success || !verifyData.verified) throw new Error('Payment could not be verified');
@@ -595,7 +605,11 @@ export default function NewsGrid({ articles }) {
         publisherEmail: userEmail,
       };
 
-      const res = await fetch('/api/ads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(adData) });
+      const res = await fetch('/api/ads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...await getAuthorizationHeaders() },
+        body: JSON.stringify(adData),
+      });
       if (!res.ok) throw new Error(`Server error: ${res.status}`);
       const result = await res.json();
       if (!result.success) throw new Error(result.error || 'Failed to create ad');

@@ -1,141 +1,233 @@
 // app/api/signin/route.js
-import { getFirestore, doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { getApps, initializeApp } from 'firebase/app';
-import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
+//
+// Drop-in replacement. Your current authLogic.js keeps working unchanged: it still sends
+// { email, password, role, keepSignedIn } and gets the same { success, message, user } back.
+//
+// What changed:
+//   - No Firebase CLIENT SDK on the server. The old module-level `auth` was shared by every
+//     request, so concurrent logins could overwrite each other's currentUser.
+//     The password check is now a stateless call to Firebase's REST sign-in endpoint.
+//   - Firestore reads/writes use the Admin SDK (no per-request user token, no security rules).
+//   - Also accepts { idToken, role } instead of email/password. The server verifies the token,
+//     so the password never has to be sent a second time. (authLogic.js can switch to this later.)
+//   - Timestamps are returned as { seconds, nanoseconds }, matching what the client SDK produced.
+//   - No emails/uids written to logs, and no internal error text sent to the browser.
 import { NextResponse } from 'next/server';
+import { admin, getAuth, getFirestoreDb } from '../../../lib/firebase-admin';
 
-const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
-};
+export const runtime = 'nodejs';
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-const db = getFirestore(app);
-const auth = getAuth(app);
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/** Verify email + password with Firebase Auth REST API. Returns the Firebase uid. */
+async function verifyPassword(email, password) {
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
+  if (!apiKey) {
+    const err = new Error('Firebase Auth API key is not configured');
+    err.authCode = 'AUTH_CONFIGURATION_ERROR';
+    throw err;
+  }
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${apiKey}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, returnSecureToken: false }),
+    }
+  );
+
+  const data = await res.json().catch(() => ({}));
+  if (data?.mfaPendingCredential) {
+    const err = new Error('MFA verification required');
+    err.authCode = 'MFA_PENDING';
+    throw err;
+  }
+  if (!res.ok) {
+    // e.g. "TOO_MANY_ATTEMPTS_TRY_LATER : Access to this account has been temporarily disabled..."
+    const code = String(data?.error?.message || 'UNKNOWN').split(' ')[0];
+    const err = new Error(code);
+    if (
+      code === 'API_KEY_INVALID' ||
+      code === 'PROJECT_NOT_FOUND' ||
+      code === 'INVALID_PROJECT_ID'
+    ) {
+      err.authCode = 'AUTH_CONFIGURATION_ERROR';
+    } else if (
+      res.status === 500 ||
+      res.status === 429 ||
+      res.status === 502 ||
+      res.status === 503 ||
+      res.status === 504 ||
+      code === 'INTERNAL_ERROR' ||
+      code === 'UNKNOWN'
+    ) {
+      err.authCode = 'AUTH_NETWORK_ERROR';
+    } else {
+      err.authCode = code;
+    }
+    throw err;
+  }
+  return data.localId;
+}
+
+function authErrorMessage(code) {
+  switch (code) {
+    case 'EMAIL_NOT_FOUND':
+      return 'No account found with this email address';
+    case 'INVALID_PASSWORD':
+      return 'Incorrect password';
+    case 'INVALID_EMAIL':
+      return 'Invalid email address format';
+    case 'USER_DISABLED':
+      return 'This account has been disabled';
+    case 'TOO_MANY_ATTEMPTS_TRY_LATER':
+      return 'Too many failed attempts. Please try again later';
+    default:
+      return 'Invalid email or password'; // includes INVALID_LOGIN_CREDENTIALS
+  }
+}
+
+/** Convert Admin SDK Timestamps (anywhere in the data) to { seconds, nanoseconds }. */
+function serialize(value) {
+  if (value === null || value === undefined) return value;
+  if (typeof value.toDate === 'function' && typeof value.seconds === 'number') {
+    return { seconds: value.seconds, nanoseconds: value.nanoseconds };
+  }
+  if (Array.isArray(value)) return value.map(serialize);
+  if (typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    const out = {};
+    for (const key of Object.keys(value)) out[key] = serialize(value[key]);
+    return out;
+  }
+  return value;
+}
+
+function fail(error, status) {
+  return NextResponse.json({ success: false, error }, { status });
+}
+
+// ─── POST /api/signin ────────────────────────────────────────────────────────
 
 export async function POST(request) {
-  console.log('🔐 /api/signin POST route called');
-
   try {
-    const body = await request.json();
-    console.log('📊 Request body:', { email: body.email, role: body.role });
-
-    const { email, password, role } = body;
-
-    // Validate required fields
-    if (!email || !password || !role) {
-      console.warn('❌ Missing required fields');
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'Missing required fields: email, password, role' 
-        },
-        { status: 400 }
-      );
-    }
-
-    // Validate role
-    if (!['reader', 'publisher'].includes(role)) {
-      console.warn('❌ Invalid role:', role);
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'Invalid role. Must be either "reader" or "publisher"' 
-        },
-        { status: 400 }
-      );
-    }
-
-    console.log('🔍 Processing signin for:', email, 'Role:', role);
-
-    // First, authenticate with Firebase Auth
-    let firebaseUser;
+    let body;
     try {
-      const userCredential = await signInWithEmailAndPassword(auth, email.toLowerCase().trim(), password);
-      firebaseUser = userCredential.user;
-      console.log('✅ Firebase Auth successful, UID:', firebaseUser.uid);
-    } catch (authError) {
-      console.error('❌ Firebase Auth failed:', authError.code);
-      
-      let errorMessage = 'Invalid email or password';
-      if (authError.code === 'auth/user-not-found') {
-        errorMessage = 'No account found with this email address';
-      } else if (authError.code === 'auth/wrong-password') {
-        errorMessage = 'Incorrect password';
-      } else if (authError.code === 'auth/invalid-email') {
-        errorMessage = 'Invalid email address format';
-      } else if (authError.code === 'auth/user-disabled') {
-        errorMessage = 'This account has been disabled';
-      } else if (authError.code === 'auth/too-many-requests') {
-        errorMessage = 'Too many failed attempts. Please try again later';
-      }
-      
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: errorMessage 
-        },
-        { status: 401 }
-      );
+      body = await request.json();
+    } catch {
+      return fail('Invalid JSON request body', 400);
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return fail('Invalid request body', 400);
     }
 
-    // Now look for the user document using the role-specific UID format
-    const collectionName = role === 'reader' ? 'readers' : 'publishers';
-    const roleSpecificUid = `${role}_${firebaseUser.uid}`;
-    
-    console.log('🔍 Looking up user document:', collectionName, roleSpecificUid);
-    
-    const userDocRef = doc(db, collectionName, roleSpecificUid);
-    const userDocSnap = await getDoc(userDocRef);
+    const { email, password, role, idToken } = body;
 
-    if (!userDocSnap.exists()) {
-      console.warn('❌ User not found in', collectionName, 'collection with UID:', roleSpecificUid);
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: `No ${role} account found. Please check your role selection or sign up first.` 
-        },
-        { status: 404 }
-      );
+    if (!['reader', 'publisher'].includes(role)) {
+      return fail('Invalid role. Must be either "reader" or "publisher"', 400);
+    }
+
+    const hasIdToken = typeof idToken === 'string' && idToken.trim().length > 0;
+    const hasPasswordCredentials =
+      typeof email === 'string' &&
+      email.trim().length > 0 &&
+      typeof password === 'string' &&
+      password.length > 0;
+
+    if (!hasIdToken && !hasPasswordCredentials) {
+      return fail('Provide a non-empty idToken or both email and password', 400);
+    }
+
+    // 1. Authenticate: either a verified ID token, or email + password
+    let firebaseUid;
+    if (hasIdToken) {
+      try {
+        const decoded = await getAuth().verifyIdToken(idToken.trim());
+        firebaseUid = decoded.uid;
+      } catch (tokenError) {
+        const code = String(tokenError?.code || '');
+        if (
+          code.includes('id-token-expired') ||
+          code.includes('id-token-revoked') ||
+          code.includes('invalid-id-token') ||
+          code.includes('argument-error')
+        ) {
+          return fail('Your session has expired. Please sign in again.', 401);
+        }
+        if (
+          code.includes('project-not-found') ||
+          code.includes('invalid-api-key') ||
+          code.includes('invalid-credential')
+        ) {
+          return fail('Authentication service configuration error.', 500);
+        }
+        if (
+          code.includes('unavailable') ||
+          code.includes('internal') ||
+          code.includes('deadline-exceeded')
+        ) {
+          return fail('Authentication service temporarily unavailable. Please try again.', 503);
+        }
+        return fail('Authentication service temporarily unavailable. Please try again.', 503);
+      }
+    } else {
+      try {
+        firebaseUid = await verifyPassword(String(email).toLowerCase().trim(), password);
+      } catch (authError) {
+        const code = authError.authCode;
+        if (code === 'MFA_PENDING') {
+          return fail('Additional verification is required. Complete sign-in verification before continuing.', 403);
+        }
+        if (code === 'AUTH_CONFIGURATION_ERROR') {
+          return fail('Authentication service configuration error.', 500);
+        }
+        if (
+          ['INVALID_PASSWORD', 'INVALID_EMAIL', 'EMAIL_NOT_FOUND', 'USER_DISABLED',
+           'INVALID_LOGIN_CREDENTIALS', 'USER_NOT_FOUND', 'CREDENTIAL_TOO_WEAK'].includes(code)
+        ) {
+          return fail(authErrorMessage(code), 401);
+        }
+        if (
+          ['TOO_MANY_ATTEMPTS_TRY_LATER', 'UNKNOWN', 'INTERNAL_ERROR',
+           'NETWORK_REQUEST_FAILED', 'AUTH_NETWORK_ERROR'].includes(code)
+        ) {
+          return fail('Authentication service temporarily unavailable. Please try again.', 503);
+        }
+        return fail('Authentication service temporarily unavailable. Please try again.', 503);
+      }
+    }
+
+    // 2. Look up the role-specific user document
+    const db = getFirestoreDb();
+    const collectionName = role === 'reader' ? 'readers' : 'publishers';
+    const roleSpecificUid = `${role}_${firebaseUid}`;
+
+    const userDocRef = db.collection(collectionName).doc(roleSpecificUid);
+    const userDocSnap = await userDocRef.get();
+
+    if (!userDocSnap.exists) {
+      return fail(`No ${role} account found. Please check your role selection or sign up first.`, 404);
     }
 
     const userData = userDocSnap.data();
-    
-    console.log('📄 User data retrieved successfully');
-    console.log('🆔 Document UID:', roleSpecificUid);
 
-    // Check if account is active
     if (!userData.isActive) {
-      console.warn('❌ Account is inactive');
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'Your account is currently inactive. Please contact support.' 
-        },
-        { status: 403 }
-      );
+      return fail('Your account is currently inactive. Please contact support.', 403);
     }
 
-    // Update last login timestamp
+    // 3. Record the login (never fail the sign-in because of this)
     try {
-      await updateDoc(userDocRef, {
-        lastLoginAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
+      await userDocRef.update({
+        lastLoginAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
-      console.log('✅ Last login timestamp updated');
     } catch (updateError) {
-      console.warn('⚠️ Could not update last login timestamp:', updateError);
-      // Don't fail the signin for this
+      console.warn('Could not update last login timestamp:', updateError.message);
     }
 
-    // Prepare response data (exclude sensitive information)
+    // 4. Build the response (no sensitive data)
     const responseUser = {
-      uid: roleSpecificUid, // Use the role-specific UID as the main UID
-      originalUid: firebaseUser.uid, // Store the Firebase Auth UID separately
+      uid: roleSpecificUid,
+      originalUid: firebaseUid,
       email: userData.email,
       firstName: userData.firstName,
       lastName: userData.lastName,
@@ -145,7 +237,6 @@ export async function POST(request) {
       isActive: userData.isActive,
     };
 
-    // Add role-specific data
     if (role === 'publisher') {
       responseUser.companyName = userData.companyName;
       responseUser.industry = userData.industry;
@@ -159,56 +250,32 @@ export async function POST(request) {
       responseUser.subscriptionStatus = userData.subscriptionStatus;
       responseUser.totalArticles = userData.totalArticles;
       responseUser.totalViews = userData.totalViews;
-    } else if (role === 'reader') {
+    } else {
       responseUser.preferences = userData.preferences;
       responseUser.readingHistory = userData.readingHistory || [];
       responseUser.bookmarks = userData.bookmarks || [];
       responseUser.following = userData.following || [];
     }
 
-    console.log('🎉 Sign-in completed successfully');
-
-    return NextResponse.json({ 
-      success: true, 
+    return NextResponse.json({
+      success: true,
       message: 'Sign-in successful',
-      user: responseUser
+      user: serialize(responseUser),
     });
-
   } catch (error) {
-    console.error('❌ Error in /api/signin:', error);
-    
-    // Handle specific Firestore errors
-    if (error.code === 'permission-denied') {
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'Permission denied. Check Firestore security rules.' 
-        },
-        { status: 403 }
-      );
-    }
-    
-    if (error.code === 'unavailable') {
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: 'Database temporarily unavailable. Please try again.' 
-        },
-        { status: 503 }
-      );
-    }
+    console.error('Error in /api/signin:', error);
 
-    return NextResponse.json(
-      { 
-        success: false, 
-        error: 'Internal server error: ' + error.message 
-      },
-      { status: 500 }
-    );
+    // gRPC codes from the Admin SDK: 14 = UNAVAILABLE, 7 = PERMISSION_DENIED
+    if (error.code === 14 || error.code === 'unavailable') {
+      return fail('Database temporarily unavailable. Please try again.', 503);
+    }
+    if (error.code === 7 || error.code === 'permission-denied') {
+      return fail('Permission denied. Check the service account permissions.', 403);
+    }
+    return fail('Internal server error. Please try again later.', 500);
   }
 }
 
-// Handle other HTTP methods
 export async function GET() {
   return NextResponse.json(
     { error: 'Method not allowed. Only POST is supported.' },

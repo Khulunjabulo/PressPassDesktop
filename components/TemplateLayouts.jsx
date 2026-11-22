@@ -1,5 +1,6 @@
 import React from 'react';
 import { Camera, User, Calendar, Clock, Share2, Tag } from 'lucide-react';
+import { sanitizeArticleHtml } from '../lib/sanitizeHtml';
 
 const formatDate = (timestamp) => {
   if (!timestamp) {
@@ -152,7 +153,7 @@ export const FashionMagazineLayout = ({ article, isPreview }) => (
         </div>
       )}
 
-      <div className="text-base sm:text-lg leading-relaxed" style={{fontFamily: 'Cormorant Garamond, serif', lineHeight: '1.8'}} dangerouslySetInnerHTML={{ __html: article.content }} />
+      <div className="text-base sm:text-lg leading-relaxed" style={{fontFamily: 'Cormorant Garamond, serif', lineHeight: '1.8'}} dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }} />
       
       {article.templateCredit && (
         <div className="mt-8 sm:mt-12 pt-4 sm:pt-6 border-t text-xs sm:text-sm text-gray-500 italic">
@@ -207,7 +208,7 @@ export const TechBusinessLayout = ({ article, isPreview }) => (
             <span className="flex items-center"><Clock className="w-3 h-3 sm:w-4 sm:h-4 mr-1" />{article.readTime || 5} min read</span>
           </div>
 
-          <div className="prose prose-sm sm:prose-base max-w-none" dangerouslySetInnerHTML={{ __html: article.content }} />
+          <div className="prose prose-sm sm:prose-base max-w-none" dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }} />
         </div>
 
         <div className="lg:col-span-1 space-y-4 sm:space-y-6">
@@ -310,7 +311,7 @@ export const ClassicNewspaperLayout = ({ article, isPreview }) => (
         </div>
       )}
 
-      <div className="newspaper-body text-sm sm:text-base leading-relaxed" dangerouslySetInnerHTML={{ __html: article.content }} />
+      <div className="newspaper-body text-sm sm:text-base leading-relaxed" dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }} />
       
       <div className="clear-both"></div>
       
@@ -367,7 +368,7 @@ export const MagazineFeatureLayout = ({ article, isPreview }) => (
         </div>
       )}
 
-      <div className="prose prose-sm sm:prose-base lg:prose-lg max-w-none" style={{ fontSize: '1rem', lineHeight: '1.8' }} dangerouslySetInnerHTML={{ __html: article.content }} />
+      <div className="prose prose-sm sm:prose-base lg:prose-lg max-w-none" style={{ fontSize: '1rem', lineHeight: '1.8' }} dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }} />
       
       {article.templateCredit && (
         <div className="mt-10 sm:mt-12 lg:mt-16 pt-6 sm:pt-8 border-t text-center text-xs sm:text-sm text-gray-500 italic">
@@ -437,7 +438,7 @@ export const MinimalCleanLayout = ({ article, isPreview }) => (
         </div>
       )}
 
-      <div className="prose prose-sm sm:prose-base lg:prose-lg max-w-none font-light" style={{ lineHeight: '1.8' }} dangerouslySetInnerHTML={{ __html: article.content }} />
+      <div className="prose prose-sm sm:prose-base lg:prose-lg max-w-none font-light" style={{ lineHeight: '1.8' }} dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }} />
       
       {article.templateCredit && (
         <div className="mt-10 sm:mt-12 lg:mt-16 pt-6 sm:pt-8 border-t text-xs sm:text-sm text-gray-400 text-center">
@@ -496,7 +497,7 @@ export const ModernGridLayout = ({ article, isPreview }) => (
       )}
 
       <div className="bg-white rounded-lg shadow-lg p-6 sm:p-8 lg:p-12">
-        <div className="prose prose-sm sm:prose-base lg:prose-lg max-w-none" dangerouslySetInnerHTML={{ __html: article.content }} />
+        <div className="prose prose-sm sm:prose-base lg:prose-lg max-w-none" dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }} />
       </div>
       
       {article.templateCredit && (
@@ -571,7 +572,7 @@ export const EditorialLayout = ({ article, isPreview }) => (
           </div>
         )}
 
-        <div className="prose prose-sm sm:prose-base lg:prose-lg max-w-none font-serif" dangerouslySetInnerHTML={{ __html: article.content }} />
+        <div className="prose prose-sm sm:prose-base lg:prose-lg max-w-none font-serif" dangerouslySetInnerHTML={{ __html: sanitizeArticleHtml(article.content) }} />
         
         {article.templateCredit && (
           <div className="mt-8 sm:mt-10 lg:mt-12 pt-6 sm:pt-8 border-t-2 border-amber-200 text-center text-xs sm:text-sm text-gray-500">

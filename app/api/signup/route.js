@@ -1,12 +1,18 @@
 // app/api/signup/route.js
 import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
+import { authenticateRequest } from '../../../lib/serverAuth';
 
 export async function POST(request) {
   console.log('📝 Processing email signup...');
   
   try {
-    const { 
+    const body = await request.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ success: false, error: 'Invalid request body' }, { status: 400 });
+    }
+
+    const {
       uid, 
       email, 
       firstName, 
@@ -24,11 +30,28 @@ export async function POST(request) {
       audienceType,
       monthlyReadership,
       contactName
-    } = await request.json();
+    } = body;
+
+    if (
+      typeof uid !== 'string' ||
+      typeof email !== 'string' ||
+      !['reader', 'publisher'].includes(role)
+    ) {
+      return NextResponse.json(
+        { success: false, error: 'Valid uid, email, and role are required' },
+        { status: 400 }
+      );
+    }
+
+    const identity = await authenticateRequest(request);
+    if (identity.response) return identity.response;
+    if (identity.uid !== uid || identity.decodedToken.email?.toLowerCase() !== email.trim().toLowerCase()) {
+      return NextResponse.json({ success: false, error: 'Authenticated identity mismatch' }, { status: 403 });
+    }
 
     console.log('📥 Received signup data:', { 
       uid, 
-      email, 
+      email: identity.decodedToken.email,
       role, 
       signUpMethod,
       hasProfilePicture: !!profilePicture 

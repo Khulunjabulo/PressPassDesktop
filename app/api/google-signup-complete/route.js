@@ -1,6 +1,7 @@
 // app/api/google-signup-complete/route.js
 import { NextResponse } from 'next/server';
 import { getFirestoreDb, getAuth } from '../../../lib/firebase-admin';
+import { authenticateRequest } from '../../../lib/serverAuth';
 
 export async function POST(request) {
   console.log('🚀 Starting Google sign-up completion process...');
@@ -24,6 +25,12 @@ export async function POST(request) {
         success: false, 
         error: 'Invalid role. Must be either "reader" or "publisher"' 
       }, { status: 400 });
+    }
+
+    const identity = await authenticateRequest(request);
+    if (identity.response) return identity.response;
+    if (identity.uid !== uid || identity.decodedToken.isTemporary !== true) {
+      return NextResponse.json({ success: false, error: 'Invalid signup authorization' }, { status: 403 });
     }
 
     // Initialize Firebase

@@ -3,13 +3,15 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { auth } from '../../../Firebase/firebase'; 
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { 
   Camera, User, Mail, Calendar, MapPin, Phone, Settings, Save, Edit2, X, 
   Building, Users, Globe, FileText, Plus, Trash2, Briefcase, Award, AlertTriangle,
-  CheckCircle, Clock, Shield
+  CheckCircle, Clock, Shield, LogOut
 } from 'lucide-react';
 import PressPassHeader from '@/components/UI/PressPassHeader';
+import PublisherReviewSection from '@/components/reviews/PublisherReviewSection';
+import PublisherTestimonialForm from '@/components/reviews/PublisherTestimonialForm';
 
 const PublisherProfile = () => {
   const [isProfileComplete, setIsProfileComplete] = useState(false);
@@ -55,6 +57,16 @@ const PublisherProfile = () => {
   });
 
   const router = useRouter();
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+      router.replace('/signin?role=publisher');
+    } catch (error) {
+      console.error('Unable to sign out:', error);
+      alert(error.message || 'Unable to sign out. Please try again.');
+    }
+  };
 
   const industries = [
     'News & Journalism', 'Magazine', 'Academic Publishing', 'Trade Publications', 
@@ -456,7 +468,6 @@ useEffect(() => {
       <PressPassHeader/>
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50">
       <div className="max-w-5xl mx-auto px-4 py-8">
-
         {/* Updated Requirements Notice - Only show required fields */}
         {/* Updated Requirements Notice - Only show if NOT verified AND missing fields */}
 {!isProfileComplete && !user?.isVerified && !user?.isApproved && (
@@ -1365,6 +1376,22 @@ useEffect(() => {
             </div>
           </div>
         </div>
+        {user?.uid && (
+          <section className="mt-8 rounded-2xl bg-white p-6 shadow-lg" aria-label="Publisher reviews">
+            {authUser && <PublisherTestimonialForm user={authUser} />}
+            <PublisherReviewSection publisherId={user.uid} />
+            <div className="mt-6 flex justify-end border-t border-slate-200 pt-5">
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-2 rounded-full bg-slate-800 px-5 py-2.5 font-semibold text-white transition hover:bg-slate-700"
+              >
+                <LogOut size={18} />
+                Sign Out
+              </button>
+            </div>
+          </section>
+        )}
       </div>
     </div>
     </div>

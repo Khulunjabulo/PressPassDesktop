@@ -10,15 +10,6 @@ import { CalendarIcon, X, Edit2 } from "lucide-react";
 import { format, addDays, addWeeks, addMonths } from "date-fns";
 import { cn } from "@/lib/utils";
 
-// Template pricing structure - all templates same price for now
-const TEMPLATE_PRICING = {
-  1: { day: 500, week: 3000, month: 10000 }, // Headline
-  2: { day: 500, week: 3000, month: 10000 }, // Feed
-  3: { day: 500, week: 3000, month: 10000 }, // Within Article
-  4: { day: 500, week: 3000, month: 10000 }, // Page Wrap 1
-  5: { day: 500, week: 3000, month: 10000 }, // Page Wrap 2
-};
-
 const DURATION_OPTIONS = [
   { value: 'day', label: 'Day', singular: 'day', plural: 'days' },
   { value: 'week', label: 'Week', singular: 'week', plural: 'weeks' },
@@ -30,6 +21,7 @@ export default function AdPaymentForm({
   templateName, 
   dimension,
   deviceType,
+  basePrice = 500,
   onSubmit, 
   onCancel,
   initialData = null,
@@ -68,7 +60,11 @@ export default function AdPaymentForm({
   const [errors, setErrors] = useState({});
 
   // Get pricing for this template
-  const pricing = TEMPLATE_PRICING[templateId] || TEMPLATE_PRICING[1];
+  const pricing = {
+    day: basePrice,
+    week: basePrice * 6,
+    month: basePrice * 20,
+  };
 
   // Save to localStorage whenever form data changes
   useEffect(() => {

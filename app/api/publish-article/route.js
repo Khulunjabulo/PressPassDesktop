@@ -3,10 +3,14 @@ import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { v4 as uuidv4 } from 'uuid';
 import { Timestamp } from 'firebase-admin/firestore';
+import { authenticateRequest } from '../../../lib/serverAuth';
 
 // GET handler - Retrieve articles and drafts with PDF support
 export async function GET(req) {
   try {
+    const identity = await authenticateRequest(req, 'publisher');
+    if (identity.response) return identity.response;
+
     const { searchParams } = new URL(req.url);
     const publisherId = searchParams.get('publisherId');
     const type = searchParams.get('type') || 'both';
@@ -20,6 +24,9 @@ export async function GET(req) {
         { success: false, error: 'Publisher ID is required' },
         { status: 400 }
       );
+    }
+    if (![identity.uid, identity.roleDocumentId].includes(publisherId)) {
+      return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
     }
 
     console.log('🔄 Fetching content for publisherId:', publisherId, 'type:', type);
@@ -237,6 +244,9 @@ export async function GET(req) {
 // POST handler - Create/Update articles and drafts with PDF support
 export async function POST(req) {
   try {
+    const identity = await authenticateRequest(req, 'publisher');
+    if (identity.response) return identity.response;
+
     const contentType = req.headers.get('content-type') || '';
     let data = {};
     let publisherId = null;
@@ -263,10 +273,16 @@ export async function POST(req) {
         { status: 400 }
       );
     }
+    if (![identity.uid, identity.roleDocumentId].includes(publisherId)) {
+      return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
+    }
 
     console.log('📝 Saving article for publisherId:', publisherId);
 
     const isDraft = data.isDraft === 'true' || data.isDraft === true;
+    if (!isDraft && identity.profile.isVerified !== true && identity.profile.isApproved !== true) {
+      return NextResponse.json({ success: false, error: 'Publisher approval is required to publish' }, { status: 403 });
+    }
     const status = isDraft ? 'draft' : 'published';
 
     // Prepare article document with PDF support
@@ -392,6 +408,9 @@ export async function POST(req) {
 // DELETE handler - Delete articles or drafts
 export async function DELETE(req) {
   try {
+    const identity = await authenticateRequest(req, 'publisher');
+    if (identity.response) return identity.response;
+
     const { searchParams } = new URL(req.url);
     const publisherId = searchParams.get('publisherId');
     const articleId = searchParams.get('articleId');
@@ -402,6 +421,9 @@ export async function DELETE(req) {
         { success: false, error: 'Publisher ID and Article ID are required' },
         { status: 400 }
       );
+    }
+    if (![identity.uid, identity.roleDocumentId].includes(publisherId)) {
+      return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
     }
 
     console.log('🗑️ Deleting item:', articleId, 'from collection:', collection, 'for publisher:', publisherId);

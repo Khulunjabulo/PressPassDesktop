@@ -1,6 +1,7 @@
 // app/api/get-all-ads/route.js
 import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
+import { authenticateRequest } from '../../../lib/serverAuth';
 
 // Utility function to normalize publisher ID
 function normalizePublisherId(publisherId) {
@@ -10,6 +11,9 @@ function normalizePublisherId(publisherId) {
 
 export async function GET(req) {
   try {
+    const identity = await authenticateRequest(req, 'publisher');
+    if (identity.response) return identity.response;
+
     const { searchParams } = new URL(req.url);
     const rawPublisherId = searchParams.get('publisherId');
 
@@ -20,6 +24,9 @@ export async function GET(req) {
         { success: false, error: 'publisherId is required' },
         { status: 400 }
       );
+    }
+    if (![identity.uid, identity.roleDocumentId].includes(rawPublisherId)) {
+      return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
     }
 
     const publisherId = normalizePublisherId(rawPublisherId);

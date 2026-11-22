@@ -14,6 +14,7 @@ import {
   XCircle,
   AlertCircle
 } from 'lucide-react';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 
 export default function AdsManagement() {
   const [ads, setAds] = useState([]);
@@ -36,7 +37,9 @@ export default function AdsManagement() {
         params.append('type', selectedAdType);
       }
 
-      const response = await fetch(`/api/ads?${params}`);
+      const response = await fetch(`/api/ads?${params}`, {
+        headers: await getAuthorizationHeaders(),
+      });
       const data = await response.json();
       
       if (data.success) {
@@ -66,6 +69,7 @@ export default function AdsManagement() {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
+          ...await getAuthorizationHeaders(),
         },
         body: JSON.stringify(updateData),
       });
@@ -90,6 +94,7 @@ export default function AdsManagement() {
     try {
       const response = await fetch(`/api/ads?id=${adId}`, {
         method: 'DELETE',
+        headers: await getAuthorizationHeaders(),
       });
 
       const result = await response.json();

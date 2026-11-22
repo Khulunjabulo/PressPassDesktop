@@ -3,6 +3,20 @@ import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { uploadToCloudinary, deleteFromCloudinary } from '../../../lib/cloudinary';
 import { Timestamp } from 'firebase-admin/firestore';
+import { authenticateRequest } from '../../../lib/serverAuth';
+
+const MAX_MEDIA_SIZE_BYTES = 10 * 1024 * 1024;
+const IMAGE_SIGNATURES = {
+  'image/jpeg': (buffer) => buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff,
+  'image/png': (buffer) => buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+  'image/gif': (buffer) => /^GIF8[79]a$/.test(buffer.toString('ascii', 0, 6)),
+};
+
+const VIDEO_SIGNATURES = {
+  'video/mp4': (buffer) => buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp',
+  'video/quicktime': (buffer) => buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp',
+  'video/webm': (buffer) => buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])),
+};
 
 // Utility function to normalize publisher ID
 function normalizePublisherId(publisherId) {
@@ -12,6 +26,17 @@ function normalizePublisherId(publisherId) {
 
 export async function POST(req) {
   try {
+    const identity = await authenticateRequest(req, 'publisher');
+    if (identity.response) return identity.response;
+    if (identity.profile.isVerified !== true && identity.profile.isApproved !== true) {
+      return NextResponse.json({ success: false, error: 'Publisher approval is required' }, { status: 403 });
+    }
+
+    const contentLength = Number(req.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > MAX_MEDIA_SIZE_BYTES + 64 * 1024) {
+      return NextResponse.json({ success: false, error: 'File size must be less than 10 MB' }, { status: 413 });
+    }
+
     const contentType = req.headers.get('content-type') || '';
 
     if (!contentType.includes('multipart/form-data')) {
@@ -24,10 +49,8 @@ export async function POST(req) {
     const formData = await req.formData();
     const file = formData.get('file');
     const rawPublisherId = formData.get('publisherId');
-    const templateId = formData.get('templateId');
+    const rawTemplateId = formData.get('templateId');
     const deviceType = formData.get('deviceType');
-    const paymentIntentId = formData.get('paymentIntentId');
-    const paymentStatus = formData.get('paymentStatus') || 'pending';
     const destinationUrl = formData.get('destinationUrl');
     
     // NEW: Duration data
@@ -39,14 +62,18 @@ export async function POST(req) {
       fileSize: file?.size,
       fileType: file?.type,
       publisherId: rawPublisherId,
-      templateId,
+      templateId: rawTemplateId,
       deviceType,
       destinationUrl,
       hasDuration: !!durationJson,
       isVideo: file?.type?.startsWith('video/')
     });
 
-    if (!file || !rawPublisherId || !templateId || !deviceType) {
+    if (
+      !file || typeof file.arrayBuffer !== 'function' ||
+      typeof rawPublisherId !== 'string' || typeof rawTemplateId !== 'string' ||
+      typeof deviceType !== 'string'
+    ) {
       return NextResponse.json(
         { success: false, error: 'File, publisherId, templateId, and deviceType are required' },
         { status: 400 }
@@ -54,6 +81,9 @@ export async function POST(req) {
     }
 
     // Validate destination URL
+    if (typeof destinationUrl !== 'string' || !destinationUrl.trim() || destinationUrl.length > 2048) {
+      return NextResponse.json({ success: false, error: 'Invalid destination URL format' }, { status: 400 });
+    }
     if (destinationUrl) {
       try {
         new URL(destinationUrl);
@@ -72,13 +102,18 @@ export async function POST(req) {
     }
 
     const publisherId = normalizePublisherId(rawPublisherId);
+    if (![identity.uid, identity.roleDocumentId].includes(rawPublisherId) || publisherId !== identity.uid) {
+      return NextResponse.json({ success: false, error: 'Publisher identity mismatch' }, { status: 403 });
+    }
+    const templateId = Number(rawTemplateId);
+    if (!Number.isInteger(templateId) || templateId < 1 || templateId > 5) {
+      return NextResponse.json({ success: false, error: 'Invalid ad template' }, { status: 400 });
+    }
 
-    // Validate file size (max 10MB)
-    const maxSize = 10 * 1024 * 1024;
-    if (file.size > maxSize) {
+    if (file.size < 1 || file.size > MAX_MEDIA_SIZE_BYTES) {
       return NextResponse.json(
         { success: false, error: 'File size must be less than 10MB' },
-        { status: 400 }
+        { status: 413 }
       );
     }
 
@@ -90,14 +125,19 @@ export async function POST(req) {
       'video/mp4',
       'video/quicktime',
       'video/webm',
-      'video/avi'
     ];
 
     if (!validTypes.includes(file.type)) {
       return NextResponse.json(
-        { success: false, error: 'Invalid file type. Supported: JPG, PNG, GIF, MP4, MOV, WEBM, AVI' },
+        { success: false, error: 'Invalid file type. Supported: JPG, PNG, GIF, MP4, MOV, and WEBM' },
         { status: 400 }
       );
+    }
+
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const signatureCheck = (file.type.startsWith('video/') ? VIDEO_SIGNATURES : IMAGE_SIGNATURES)[file.type];
+    if (!signatureCheck || !signatureCheck(bytes)) {
+      return NextResponse.json({ success: false, error: 'File content does not match its file type' }, { status: 400 });
     }
 
     if (!['mobile', 'desktop'].includes(deviceType)) {
@@ -112,10 +152,41 @@ export async function POST(req) {
     if (durationJson) {
       try {
         duration = JSON.parse(durationJson);
-        console.log('📅 [UPLOAD-AD-MEDIA] Duration data:', duration);
+        const quantity = Number(duration?.quantity);
+        const maximumQuantity = { day: 365, week: 52, month: 12 }[duration?.type];
+        if (
+          !duration || !maximumQuantity ||
+          !Number.isInteger(quantity) || quantity < 1 || quantity > maximumQuantity ||
+          typeof duration.startDate !== 'string' || Number.isNaN(Date.parse(duration.startDate))
+        ) {
+          return NextResponse.json({ success: false, error: 'Invalid ad duration' }, { status: 400 });
+        }
+        const startDate = new Date(duration.startDate);
+        const startDay = new Date(Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), startDate.getUTCDate()));
+        const today = new Date();
+        today.setUTCHours(0, 0, 0, 0);
+        if (startDay < today) {
+          return NextResponse.json({ success: false, error: 'Ad start date cannot be in the past' }, { status: 400 });
+        }
+        const endDate = new Date(startDate);
+        if (duration.type === 'day') endDate.setUTCDate(endDate.getUTCDate() + quantity);
+        if (duration.type === 'week') endDate.setUTCDate(endDate.getUTCDate() + quantity * 7);
+        if (duration.type === 'month') endDate.setUTCMonth(endDate.getUTCMonth() + quantity);
+        duration = {
+          type: duration.type,
+          quantity,
+          startDate: startDate.toISOString(),
+          endDate: endDate.toISOString(),
+        };
       } catch (err) {
-        console.error('❌ [UPLOAD-AD-MEDIA] Failed to parse duration:', err);
+        return NextResponse.json({ success: false, error: 'Invalid ad duration' }, { status: 400 });
       }
+    }
+    if (!duration) {
+      return NextResponse.json({ success: false, error: 'Ad duration is required' }, { status: 400 });
+    }
+    if (notes != null && (typeof notes !== 'string' || notes.length > 2000)) {
+      return NextResponse.json({ success: false, error: 'Notes must be 2000 characters or fewer' }, { status: 400 });
     }
 
     const isVideo = file.type.startsWith('video/');
@@ -126,17 +197,12 @@ export async function POST(req) {
     console.log(`${isVideo ? '🎥' : '🖼️'} [UPLOAD-AD-MEDIA] Uploading to Cloudinary...`);
     
     try {
-      // Convert file to buffer
-      const arrayBuffer = await file.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-      
       // Create unique public ID
       const timestamp = Date.now();
-      const fileExtension = file.name.split('.').pop();
       const publicId = `${publisherId}_${deviceType}_${templateId}_${timestamp}`;
       
       // Upload to Cloudinary
-      const uploadResult = await uploadToCloudinary(buffer, {
+      const uploadResult = await uploadToCloudinary(bytes, {
         folder: `ad-uploads/${publisherId}/${deviceType}`,
         public_id: publicId,
         resource_type: isVideo ? 'video' : 'image',
@@ -178,9 +244,9 @@ export async function POST(req) {
     // Prepare document data
     const adMediaData = {
       publisherId,
-      templateId: parseInt(templateId, 10),
+      templateId,
       deviceType,
-      fileName: file.name,
+      fileName: file.name.replace(/[\\/\0-\x1f]/g, '_').slice(0, 180),
       fileSize: file.size,
       fileType: file.type,
       imageSrc, // Cloudinary URL
@@ -188,12 +254,13 @@ export async function POST(req) {
       isVideo,
       destinationUrl: destinationUrl || null,
       uploadedAt: Timestamp.now(),
-      status: paymentStatus === 'completed' ? 'active' : 'pending_payment',
-      paymentIntentId: paymentIntentId || null,
-      paymentStatus: paymentStatus,
+      ownerUid: identity.uid,
+      status: 'pending_payment',
+      paymentIntentId: null,
+      paymentStatus: 'pending',
       impressions: 0,
       clicks: 0,
-      activatedAt: paymentStatus === 'completed' ? Timestamp.now() : null,
+      activatedAt: null,
       
       // NEW: Duration data
       duration: duration ? {
@@ -204,12 +271,12 @@ export async function POST(req) {
       } : null,
       
       // NEW: Notes
-      notes: notes || null
+      notes: typeof notes === 'string' && notes.trim() ? notes.trim() : null
     };
 
     // Save to Firestore
     const db = getFirestoreDb();
-    const collectionName = paymentStatus === 'completed' ? 'adUploads' : 'pendingAdUploads';
+    const collectionName = 'pendingAdUploads';
     const docRef = await db.collection(collectionName).add(adMediaData);
 
     console.log('✅ [UPLOAD-AD-MEDIA] Saved to Firestore:', {
@@ -222,9 +289,7 @@ export async function POST(req) {
 
     return NextResponse.json({
       success: true,
-      message: paymentStatus === 'completed' 
-        ? 'Ad media uploaded and activated successfully' 
-        : 'Ad media uploaded, pending payment',
+      message: 'Ad media uploaded, pending payment',
       data: {
         docId: docRef.id,
         uploadId: docRef.id,
@@ -259,82 +324,19 @@ export async function POST(req) {
   }
 }
 
-// Endpoint to activate ad after payment
 export async function PATCH(req) {
-  try {
-    const body = await req.json();
-    const { adId, paymentIntentId, paymentAmount } = body;
-
-    console.log('🔄 [UPLOAD-AD-MEDIA PATCH] Activating:', { adId, paymentIntentId, paymentAmount });
-
-    if (!adId || !paymentIntentId) {
-      return NextResponse.json(
-        { success: false, error: 'adId and paymentIntentId are required' },
-        { status: 400 }
-      );
-    }
-
-    const db = getFirestoreDb();
-    
-    // Check in pendingAdUploads first
-    const pendingRef = db.collection('pendingAdUploads').doc(adId);
-    const pendingDoc = await pendingRef.get();
-
-    if (pendingDoc.exists) {
-      const pendingData = pendingDoc.data();
-      
-      // Move to adUploads
-      await db.collection('adUploads').doc(adId).set({
-        ...pendingData,
-        status: 'active',
-        paymentStatus: 'completed',
-        paymentIntentId,
-        paymentAmount: paymentAmount || null,
-        activatedAt: Timestamp.now()
-      });
-
-      // Delete from pending
-      await pendingRef.delete();
-
-      console.log('✅ [UPLOAD-AD-MEDIA PATCH] Moved to active');
-      return NextResponse.json({ success: true, message: 'Ad activated successfully' });
-    }
-
-    // Check in adUploads
-    const adRef = db.collection('adUploads').doc(adId);
-    const adDoc = await adRef.get();
-
-    if (!adDoc.exists) {
-      return NextResponse.json(
-        { success: false, error: 'Ad not found' },
-        { status: 404 }
-      );
-    }
-
-    // Update to active
-    await adRef.update({
-      status: 'active',
-      paymentStatus: 'completed',
-      paymentIntentId,
-      paymentAmount: paymentAmount || null,
-      activatedAt: Timestamp.now()
-    });
-
-    console.log('✅ [UPLOAD-AD-MEDIA PATCH] Activated');
-    return NextResponse.json({ success: true, message: 'Ad activated successfully' });
-
-  } catch (error) {
-    console.error('💥 [UPLOAD-AD-MEDIA PATCH] Error:', error);
-    return NextResponse.json(
-      { success: false, error: 'Failed to activate ad', details: error.message },
-      { status: 500 }
-    );
-  }
+  return NextResponse.json(
+    { success: false, error: 'Use /api/activate-ad-after-payment to activate an ad' },
+    { status: 405 }
+  );
 }
 
 // DELETE endpoint to remove ad and its media from Cloudinary
 export async function DELETE(req) {
   try {
+    const identity = await authenticateRequest(req, 'publisher');
+    if (identity.response) return identity.response;
+
     const { searchParams } = new URL(req.url);
     const adId = searchParams.get('adId');
 
@@ -364,6 +366,9 @@ export async function DELETE(req) {
     }
 
     const adData = adDoc.data();
+    if (adData.ownerUid !== identity.uid && normalizePublisherId(adData.publisherId) !== identity.uid) {
+      return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
+    }
 
     // Delete from Cloudinary if we have a public ID
     if (adData.cloudinaryPublicId) {

@@ -4,6 +4,7 @@
 import { useEffect, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { CheckCircle, Loader2, XCircle } from 'lucide-react';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 
 function AdSuccessContent() {
   const router = useRouter();
@@ -35,7 +36,7 @@ function AdSuccessContent() {
       // Verify payment with server
       const verifyResponse = await fetch('/api/verify-payment', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...await getAuthorizationHeaders() },
         body: JSON.stringify({ paymentIntentId: paymentId }),
       });
 
@@ -91,15 +92,19 @@ function AdSuccessContent() {
       <div className="bg-white rounded-lg shadow-lg p-8 max-w-md w-full text-center">
         {status === 'processing' && (
           <>
-            <Loader2 className="w-16 h-16 text-blue-500 mx-auto animate-spin mb-4" />
+            <div className="mb-6">
+              <Loader2 className="w-16 h-16 text-blue-600 mx-auto animate-spin" />
+            </div>
             <h2 className="text-2xl font-bold text-gray-900 mb-2">Processing...</h2>
-            <p className="text-gray-600">{message}</p>
+            <p className="text-gray-600 mb-4">{message}</p>
           </>
         )}
 
         {status === 'success' && (
           <>
-            <CheckCircle className="w-16 h-16 text-green-500 mx-auto mb-4" />
+            <div className="mb-6">
+              <CheckCircle className="w-16 h-16 text-green-500 mx-auto" />
+            </div>
             <h2 className="text-2xl font-bold text-gray-900 mb-2">Success!</h2>
             <p className="text-gray-600 mb-4">{message}</p>
             <p className="text-sm text-gray-500">Redirecting you back...</p>
@@ -108,7 +113,9 @@ function AdSuccessContent() {
 
         {status === 'error' && (
           <>
-            <XCircle className="w-16 h-16 text-red-500 mx-auto mb-4" />
+            <div className="mb-6">
+              <XCircle className="w-16 h-16 text-red-500 mx-auto" />
+            </div>
             <h2 className="text-2xl font-bold text-gray-900 mb-2">Error</h2>
             <p className="text-gray-600 mb-4">{message}</p>
             <button
@@ -129,9 +136,11 @@ export default function AdPaymentSuccess() {
     <Suspense fallback={
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
         <div className="bg-white rounded-lg shadow-lg p-8 max-w-md w-full text-center">
-          <Loader2 className="w-16 h-16 text-blue-500 mx-auto animate-spin mb-4" />
+          <div className="mb-6">
+            <Loader2 className="w-16 h-16 text-blue-600 mx-auto animate-spin" />
+          </div>
           <h2 className="text-2xl font-bold text-gray-900 mb-2">Loading...</h2>
-          <p className="text-gray-600">Please wait...</p>
+          <p className="text-gray-600 mb-4">Please wait...</p>
         </div>
       </div>
     }>

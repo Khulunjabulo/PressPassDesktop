@@ -1,177 +1,289 @@
-import Image from 'next/image'
+'use client';
+
+import Image from 'next/image';
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import {
+  BarChart2,
+  DollarSign,
   Globe,
-  Wallet,
-  ShieldCheck,
-  Settings,
   Inbox,
   Link as LinkIcon,
-  DollarSign,
   Monitor,
-  BarChart2,
-} from 'lucide-react'
-import Link from 'next/link'
-import "../globals.css"
-import React from "react";
-import PrintMediaUserReviewCard from '@/components/user review/PrintMediaUserReview';
-import PrintMediaHeader from '@/components/Print-mediaUI/header'
+  Settings,
+  ShieldCheck,
+  Wallet,
+} from 'lucide-react';
+import PrintMediaHeader from '@/components/Print-mediaUI/header';
 
-
-export default function Home() {
+function StarRating({ rating }) {
   return (
-    <div className='bg-gray-50 overflow-hidden'>
-      {/* Header */}
-      <PrintMediaHeader/>
+    <div className="flex space-x-1 text-lg text-yellow-500" aria-label={`${rating} out of 5 stars`}>
+      {Array.from({ length: 5 }, (_, index) => (
+        <span key={index}>{index < rating ? '★' : '☆'}</span>
+      ))}
+    </div>
+  );
+}
 
-      {/* Hero Section */}
-      <section className="flex flex-col md:flex-row items-center justify-between px-6 py-12 max-w-6xl mx-auto min-h-[80vh]">
-      <div className="md:w-1/2 flex flex-col justify-center h-full">
-        <h2 className="text-5xl lg:text-6xl font-bold text-black mb-4">
-          Grow Your Reach. <br />
-          Keep Your Voice. <br />
-          Get Paid Fairly.
-        </h2>
-        <p className="text-gray-600 mb-8 max-w-lg">
-          Press Pass helps South African online community publications reach their audience,
-          earn recurring income, and stay independent without extra work.
-        </p>
-        <Link href="/signup">
-          <button className="bg-[#329ae1] hover:bg-[#6aa9d3] text-white px-8 py-3 rounded-full">
-            Join as a Publisher
-          </button>
-        </Link>
-      </div>
-      <div className="md:w-1/2 mt-8 md:mt-0 flex justify-center items-center h-full">
-        <Image
-          src="/hero section.png"
-          alt="Hero"
-          className="rounded-lg w-full max-w-lg max-h-[600px] object-contain"
-          priority
-          width={300}
-          height={600}
-        />
-      </div>
-      </section>
+export default function PrintMediaHome() {
+  const [publishers, setPublishers] = useState([]);
+  const [publisherStartIndex, setPublisherStartIndex] = useState(0);
+  const [publishersLoading, setPublishersLoading] = useState(true);
+  const [publishersError, setPublishersError] = useState('');
+  const [testimonials, setTestimonials] = useState([]);
+  const [testimonialsLoading, setTestimonialsLoading] = useState(true);
+  const [testimonialsError, setTestimonialsError] = useState('');
 
+  useEffect(() => {
+    const controller = new AbortController();
 
-      {/* Why Use Press Pass */}
-      <section className="py-12 w-full relative bg-gray-50">
-        <h3 className="text-4xl font-bold text-center text-black mb-16">Why Use Press Pass?</h3>
-        <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-2 p-6 max-w-7xl mx-auto">
-          {[
-            { icon: <Globe size={40} />, title: 'Reach a wider Audience', text: 'Your stories get access to our publishing platform and mobile app.' },
-            { icon: <Wallet size={40} />, title: 'Monetize Your Work', text: 'Earn revenue through subscriptions and incentives.' },
-            { icon: <ShieldCheck size={40} />, title: 'Stay Independent', text: 'Keep full editorial control and build your brand.' },
-            { icon: <Settings size={40} />, title: 'Simplified Tech', text: 'We handle the infrastructure so you can focus on content.' }
-          ].map((item, index) => (
-            <div
-              key={index}
-              className="bg-white p-6 rounded-xl shadow hover:shadow-md transition border-l-4"
-              style={{ borderLeftColor: '#FFD700' }} 
-            >
-              <div className="text-pressblue mb-4 text-3xl flex justify-center">{item.icon}</div>
-              <h4 className="text-lg font-semibold mb-2">{item.title}</h4>
-              <p className="text-gray-700 text-sm">{item.text}</p>
+    async function loadPublications() {
+      try {
+        const response = await fetch('/api/news-sources', { signal: controller.signal });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || 'Unable to load publications.');
+        }
+        setPublishers(data.newsources || []);
+      } catch (error) {
+        if (error.name !== 'AbortError') {
+          console.error('Unable to load publications:', error);
+          setPublishersError(error.message || 'Unable to load publications.');
+        }
+      } finally {
+        if (!controller.signal.aborted) setPublishersLoading(false);
+      }
+    }
+
+    async function loadTestimonials() {
+      try {
+        const response = await fetch('/api/reviews?type=publisher-testimonial', {
+          signal: controller.signal,
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || 'Unable to load publisher testimonials.');
+        }
+        setTestimonials(data.reviews || []);
+      } catch (error) {
+        if (error.name !== 'AbortError') {
+          console.error('Unable to load publisher testimonials:', error);
+          setTestimonialsError(error.message || 'Unable to load publisher testimonials.');
+        }
+      } finally {
+        if (!controller.signal.aborted) setTestimonialsLoading(false);
+      }
+    }
+
+    loadPublications();
+    loadTestimonials();
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (publishers.length <= 5) {
+      setPublisherStartIndex(0);
+      return undefined;
+    }
+
+    const intervalId = window.setInterval(() => {
+      setPublisherStartIndex((currentIndex) => (currentIndex + 1) % publishers.length);
+    }, 10000);
+
+    return () => window.clearInterval(intervalId);
+  }, [publishers.length]);
+
+  const visiblePublishers = publishers.length <= 5
+    ? publishers
+    : Array.from({ length: 5 }, (_, index) =>
+        publishers[(publisherStartIndex + index) % publishers.length]
+      );
+
+  return (
+    <div className="overflow-hidden bg-gray-50">
+      <PrintMediaHeader />
+
+      <main className="pt-16 md:pt-0">
+        <section className="mx-auto flex max-w-6xl flex-col items-center justify-between px-6 py-8 md:min-h-[80vh] md:flex-row md:py-10">
+          <div className="flex flex-col justify-center md:w-1/2">
+            <h1 className="mb-4 text-4xl font-bold text-black sm:text-5xl lg:text-6xl">
+              Grow Your Reach. <br />
+              Keep Your Voice. <br />
+              Get Paid Fairly.
+            </h1>
+            <p className="mb-6 max-w-lg text-gray-600">
+              Press Pass helps South African online community publications reach their audience,
+              earn recurring income, and stay independent without extra work.
+            </p>
+            <div className="flex flex-wrap items-center gap-4">
+              <Link
+                href="/signup?role=publisher"
+                className="rounded-full bg-[#329ae1] px-8 py-3 text-white transition hover:bg-[#6aa9d3]"
+              >
+                Join as a Publisher
+              </Link>
+              <Link
+                href="/signin?role=publisher"
+                className="font-semibold text-[#287dbf] underline underline-offset-4"
+              >
+                Publication Sign In
+              </Link>
             </div>
-          ))}
-        </div>
-      </section>
+          </div>
+          <div className="mt-6 flex items-center justify-center md:mt-0 md:w-1/2">
+            <Image
+              src="/hero section.png"
+              alt="Press Pass publisher dashboard"
+              className="max-h-[520px] w-full max-w-lg rounded-lg object-contain"
+              priority
+              width={300}
+              height={600}
+            />
+          </div>
+        </section>
 
+        <section className="relative w-full bg-gray-50 py-8 sm:py-10">
+          <h2 className="mb-8 text-center text-3xl font-bold text-black sm:text-4xl">
+            Why Use Press Pass?
+          </h2>
+          <div className="mx-auto grid max-w-7xl gap-6 px-6 sm:grid-cols-2">
+            {[
+              { icon: <Globe size={40} />, title: 'Reach a wider Audience', text: 'Your stories get access to our publishing platform and mobile app.' },
+              { icon: <Wallet size={40} />, title: 'Monetize Your Work', text: 'Earn revenue through subscriptions and incentives.' },
+              { icon: <ShieldCheck size={40} />, title: 'Stay Independent', text: 'Keep full editorial control and build your brand.' },
+              { icon: <Settings size={40} />, title: 'Simplified Tech', text: 'We handle the infrastructure so you can focus on content.' },
+            ].map((item) => (
+              <div
+                key={item.title}
+                className="rounded-xl border-l-4 bg-white p-6 shadow transition hover:shadow-md"
+                style={{ borderLeftColor: '#FFD700' }}
+              >
+                <div className="mb-4 flex justify-center text-pressblue">{item.icon}</div>
+                <h3 className="mb-2 text-lg font-semibold">{item.title}</h3>
+                <p className="text-sm text-gray-700">{item.text}</p>
+              </div>
+            ))}
+          </div>
+        </section>
 
+        <section className="mx-auto max-w-6xl px-6 py-8 sm:py-10">
+          <h2 className="mb-8 text-center text-3xl font-bold text-black sm:text-4xl">How it works</h2>
 
-        {/* How It Works */}
-        <section className="py-12 px-6 max-w-6xl mx-auto">
-          <h3 className="text-4xl font-bold text-center text-black mb-16">How it works</h3>
-
-          {/* Step Cards */}
-          <div className="grid md:grid-cols-2 gap-8 mb-10">
+          <div className="mb-8 grid gap-6 md:grid-cols-3">
             {[
               { icon: <Inbox size={32} />, title: 'Apply or Get Invited', text: "We'll onboard you according to your needs." },
               { icon: <LinkIcon size={32} />, title: 'Connect Your Feed or Post', text: 'Post stories and grow traffic.' },
-              { icon: <DollarSign size={32} />, title: 'Start Earning & Growing', text: 'Get paid monthly with full analytics.' }
-            ].map((step, i) => (
+              { icon: <DollarSign size={32} />, title: 'Start Earning & Growing', text: 'Get paid monthly with full analytics.' },
+            ].map((step) => (
               <div
-                key={i}
-                className="p-6 border-l-4 border-yellow-500 bg-white rounded-2xl shadow-md hover:shadow-lg transition-shadow duration-300"
+                key={step.title}
+                className="rounded-2xl border-l-4 border-yellow-500 bg-white p-6 shadow-md transition-shadow duration-300 hover:shadow-lg"
               >
-                <div className="text-pressblue mb-4 flex justify-center">{step.icon}</div>
-                <h4 className="text-lg font-bold text-center mb-2">{step.title}</h4>
-                <p className="text-gray-600 text-center">{step.text}</p>
+                <div className="mb-4 flex justify-center text-pressblue">{step.icon}</div>
+                <h3 className="mb-2 text-center text-lg font-bold">{step.title}</h3>
+                <p className="text-center text-gray-600">{step.text}</p>
               </div>
             ))}
           </div>
 
-          {/* Table */}
-          <div className="overflow-x-auto">
-            <table className="min-w-full border text-center shadow-md rounded-lg overflow-hidden">
+          <div className="overflow-x-auto rounded-lg shadow-md">
+            <table className="min-w-full overflow-hidden border bg-white text-center">
               <thead className="bg-gray-200 font-bold">
                 <tr>
-                  <th className="p-3">Publications</th>
-                  <th className="p-3">Views</th>
-                  <th className="p-3">Earnings</th>
+                  <th scope="col" className="p-3">Publication</th>
+                  <th scope="col" className="p-3">Viewers</th>
+                  <th scope="col" className="p-3">Earnings</th>
                 </tr>
               </thead>
               <tbody>
-                {[
-                  ['News24', '121,000', '11,200'],
-                  ['The Herald', '114,000', '10,600'],
-                  ['NEWS SUD', '108,000', '10,500'],
-                  ['The Mercury', '103,000', '10,000']
-                ].map(([name, views, earnings], idx) => (
-                  <tr key={idx} className="border-t">
-                    <td className="p-3 font-semibold">{name}</td>
-                    <td className="p-3">{views}</td>
-                    <td className="p-3">{earnings}</td>
+                {publishersLoading ? (
+                  <tr><td className="p-5 text-gray-600" colSpan={3}>Loading publications...</td></tr>
+                ) : publishersError ? (
+                  <tr><td role="alert" className="p-5 text-red-700" colSpan={3}>{publishersError}</td></tr>
+                ) : publishers.length ? visiblePublishers.map((publisher) => (
+                  <tr key={publisher.id} className="border-t">
+                    <td className="p-3 font-semibold">{publisher.name}</td>
+                    <td className="p-3">
+                      {Number.isFinite(publisher.viewerCount)
+                        ? publisher.viewerCount.toLocaleString()
+                        : '—'}
+                    </td>
+                    <td className="p-3">Private</td>
                   </tr>
-                ))}
+                )) : (
+                  <tr><td className="p-5 text-gray-600" colSpan={3}>No publications listed yet.</td></tr>
+                )}
               </tbody>
             </table>
           </div>
-
-          {/* Quote */}
-          <p className="text-center mt-10 text-black-600 font-semibold">
-            Trusted by Publishers Across South Africa
-          </p>
-          <p className="text-center text-gray-500 italic">
-            "PressPass gave our paper digital reach we never thought possible"
-          </p>
         </section>
 
-
-      {/* Tools and Support */}
-      <section className="bg-gray-50 py-12">
-        <h3 className="text-4xl font-bold text-center text-black mb-16">Tools and Support you Get</h3>
-        <div className="flex justify-center gap-12 text-center">
-          <div>
-            <Monitor size={32} className="mx-auto text-pressblue mb-1" />
-            <p>Publish Dashboard</p>
-          </div>
-          <div>
-            <BarChart2 size={32} className="mx-auto text-pressblue mb-1" />
-            <p>Analytics & Engagement Reports</p>
-          </div>
-        </div>  
-
-        <section className='py-10'>
-          <PrintMediaUserReviewCard/>
-        </section>
-
-      </section>
-
-      {/* Footer */}
-              <section className="w-full bg-[#329ae1] py-16">
-          <div className="max-w-7xl mx-auto px-6 text-center">
-            <h2 className="text-4xl font-bold text-white mb-4">Ready to read smarter, local news?</h2>
-            <p className="text-white/90 mb-8">Join thousands of South Africans switching to community-first media.</p>
-            <div className="flex justify-center gap-4">
-              {["in", "@", "f"].map((char, idx) => (
-                <div key={idx} className="w-10 h-10 bg-[#ffbd59] rounded flex items-center justify-center">
-                  <span className="text-white font-bold">{char}</span>
-                </div>
-              ))}
+        <section className="bg-gray-50 px-6 py-8 sm:py-10">
+          <h2 className="mb-8 text-center text-3xl font-bold text-black sm:text-4xl">
+            Tools and Support you Get
+          </h2>
+          <div className="flex flex-wrap justify-center gap-10 text-center">
+            <div>
+              <Monitor size={32} className="mx-auto mb-1 text-pressblue" />
+              <p>Publish Dashboard</p>
+            </div>
+            <div>
+              <BarChart2 size={32} className="mx-auto mb-1 text-pressblue" />
+              <p>Analytics &amp; Engagement Reports</p>
             </div>
           </div>
         </section>
+
+        <section className="mx-auto max-w-7xl px-6 py-8 sm:py-10" aria-labelledby="publisher-testimonials">
+          <h2 id="publisher-testimonials" className="mb-8 text-center text-3xl font-bold text-black sm:text-4xl">
+            Publisher Reviews
+          </h2>
+          {testimonialsLoading ? (
+            <p className="text-center text-gray-600">Loading publisher reviews...</p>
+          ) : testimonialsError ? (
+            <p role="alert" className="text-center text-red-700">{testimonialsError}</p>
+          ) : testimonials.length ? (
+            <div className="grid gap-6 sm:grid-cols-2">
+              {testimonials.map((testimonial) => (
+                <article
+                  key={testimonial.id}
+                  className="rounded-xl border-l-4 bg-white p-6 shadow transition hover:shadow-md"
+                  style={{ borderLeftColor: '#FFD700' }}
+                >
+                  <div className="mb-2 flex h-10 items-center text-3xl">
+                    {testimonial.publisherLogo ? (
+                      <img
+                        src={testimonial.publisherLogo}
+                        alt=""
+                        className="h-10 max-w-24 object-contain"
+                      />
+                    ) : '🗞️'}
+                  </div>
+                  <h3 className="text-lg font-semibold">{testimonial.publisherName}</h3>
+                  <StarRating rating={testimonial.rating} />
+                  <p className="mt-3 text-sm italic text-gray-700">{testimonial.reviewText}</p>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <p className="text-center text-gray-600">No publisher reviews yet.</p>
+          )}
+        </section>
+
+        <section className="w-full bg-[#329ae1] px-6 py-10 text-center">
+          <h2 className="mb-4 text-3xl font-bold text-white sm:text-4xl">Ready to grow your reach?</h2>
+          <p className="mb-6 text-white/90">Join Press Pass as a publisher.</p>
+          <div className="flex flex-wrap justify-center gap-4">
+            <Link href="/signup?role=publisher" className="rounded-full bg-white px-6 py-3 font-semibold text-[#287dbf]">
+              Join as a Publisher
+            </Link>
+            <Link href="/signin?role=publisher" className="rounded-full border border-white px-6 py-3 font-semibold text-white">
+              Publication Sign In
+            </Link>
+          </div>
+        </section>
+      </main>
     </div>
-  )
+  );
 }

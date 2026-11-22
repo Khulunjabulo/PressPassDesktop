@@ -10,6 +10,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import dynamic from 'next/dynamic';
 import { useCurrentPublisher } from "@/hooks/useCurrentPublisher";
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 
 // Lazy load heavy components
 const DesktopPlaceholder = dynamic(
@@ -66,7 +67,7 @@ export default function MonetizationPage() {
   const router = useRouter();
 
   // ── Publisher ───────────────────────────────────────────────────────────────
-  const { publisher, loading: publisherLoading } = useCurrentPublisher();
+  const { publisher, loading: publisherLoading, error: publisherError } = useCurrentPublisher();
   const [currentPublisherId, setCurrentPublisherId] = useState(null);
   const [isInitializing, setIsInitializing]         = useState(true);
 
@@ -124,28 +125,13 @@ export default function MonetizationPage() {
 
   // ── Publisher ID initialisation ─────────────────────────────────────────────
   useEffect(() => {
-    let id = localStorage.getItem('currentPublisherId');
-    if (!id) {
-      try {
-        const u = JSON.parse(localStorage.getItem('currentUser') || '{}');
-        id = u.uid || u.id || null;
-        if (id) localStorage.setItem('currentPublisherId', id);
-      } catch {}
-    }
-    if (!id && publisher?.id) {
-      id = publisher.id;
-      localStorage.setItem('currentPublisherId', id);
-    }
+    if (publisherLoading) return;
+    const id = publisher?.id || null;
     setCurrentPublisherId(id);
+    if (id) localStorage.setItem('currentPublisherId', id);
+    else localStorage.removeItem('currentPublisherId');
     setIsInitializing(false);
-  }, [publisher]);
-
-  useEffect(() => {
-    if (publisher?.id && !currentPublisherId) {
-      setCurrentPublisherId(publisher.id);
-      localStorage.setItem('currentPublisherId', publisher.id);
-    }
-  }, [publisher, currentPublisherId]);
+  }, [publisher, publisherLoading]);
 
   // ── Fetch uploaded ads ──────────────────────────────────────────────────────
   useEffect(() => {
@@ -227,7 +213,11 @@ export default function MonetizationPage() {
       }));
       form.append('notes', paymentFormData.notes || '');
 
-      const uploadRes    = await fetch('/api/upload-ad-media', { method: 'POST', body: form });
+      const uploadRes    = await fetch('/api/upload-ad-media', {
+        method: 'POST',
+        headers: await getAuthorizationHeaders(),
+        body: form,
+      });
       const uploadResult = await uploadRes.json();
       if (!uploadResult.success) throw new Error(uploadResult.error || 'Upload failed');
 
@@ -320,8 +310,8 @@ export default function MonetizationPage() {
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center max-w-md">
           <h2 className="text-xl font-bold text-red-800 mb-2">Publisher ID Not Found</h2>
-          <p className="text-gray-700 mb-4">Please sign in to continue.</p>
-          <Link href="/print-media/signin" className="inline-block bg-blue-600 text-white px-6 py-3 rounded-md hover:bg-blue-700">
+          <p className="text-gray-700 mb-4">{publisherError || 'Please sign in to continue.'}</p>
+          <Link href="/signin" className="inline-block bg-blue-600 text-white px-6 py-3 rounded-md hover:bg-blue-700">
             Sign In
           </Link>
         </div>

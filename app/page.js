@@ -1,17 +1,15 @@
 "use client";
-import { Users, Megaphone, MessageSquare, User, BarChart3, Smartphone, Menu, UserPlus, LogIn, ChevronLeft, ChevronRight, Star } from "lucide-react";
+import { Users, Megaphone, MessageSquare, User, BarChart3, Smartphone, ChevronLeft, ChevronRight, Star } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
 import AnimatedSlogan from "@/components/news-reader/AnimatedSlogan";
 import MainHeader from "@/components/news-reader/NewsReaderMainHeader";
 import "../app/globals.css"
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import useLandingPageLogic from "@/hooks/LandingPageLogic";
 
 export default function NewsReaderHomePage() {
   const { handleStartReading } = useLandingPageLogic();
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-
   // Featured Publishers State
   const [publishers, setPublishers] = useState([]);
   const [loadingPublishers, setLoadingPublishers] = useState(true);
@@ -132,52 +130,7 @@ export default function NewsReaderHomePage() {
 
   return (
     <div>
-      {/* Mobile Landing Header */}
-      <div className="md:hidden fixed top-0 left-0 right-0 z-50 bg-[#329ae1] px-3 sm:px-6 py-2 sm:py-3 shadow-md">
-        <div className="max-w-7xl mx-auto flex items-center justify-between h-12">
-          <Link href="/" className="flex-shrink-0">
-            <Image
-              src="/Presspass.png"
-              alt="Press Pass logo"
-              width={80}
-              height={32}
-              className="w-[80px] h-auto"
-              priority
-            />
-          </Link>
-          <div className="relative">
-            <button
-              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-              className="text-white p-2"
-            >
-              <Menu size={24} />
-            </button>
-            {isMobileMenuOpen && (
-              <div className="absolute right-0 mt-2 w-48 bg-white rounded-md shadow-lg z-50">
-                <div className="py-1">
-                  <Link href="/signup">
-                    <div className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center">
-                      <UserPlus className="w-4 h-4 mr-2" />
-                      Sign Up
-                    </div>
-                  </Link>
-                  <Link href="/signin">
-                    <div className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center">
-                      <LogIn className="w-4 h-4 mr-2" />
-                      Login
-                    </div>
-                  </Link>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Desktop Header */}
-      <div className="hidden md:block">
-        <MainHeader />
-      </div>
+      <MainHeader />
 
       <div className="w-full min-h-screen bg-gray-50 overflow-x-hidden pt-14 sm:pt-20 md:pt-24 lg:pt-28">
 

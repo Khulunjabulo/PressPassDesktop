@@ -17,6 +17,7 @@ import {
   ArrowLeft
 } from 'lucide-react';
 import Link from 'next/link';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 
 function ManageAdsContent() {
   const router = useRouter();
@@ -96,7 +97,9 @@ function ManageAdsContent() {
       console.log('📡 [MANAGE-ADS-DEBUG] Fetching ads...');
       
       // Fetch ALL ads with debug mode
-      const response = await fetch(`/api/ads?includeInactive=true&debug=true`);
+      const response = await fetch(`/api/ads?includeInactive=true`, {
+        headers: await getAuthorizationHeaders(),
+      });
       const data = await response.json();
 
       console.log('📥 [MANAGE-ADS-DEBUG] Full API response:', data);
@@ -227,7 +230,8 @@ function ManageAdsContent() {
 
     try {
       const response = await fetch(`/api/ads?id=${adId}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        headers: await getAuthorizationHeaders(),
       });
 
       const data = await response.json();

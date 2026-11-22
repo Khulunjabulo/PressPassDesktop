@@ -28,6 +28,7 @@ import FileUpload from "./fileUpload";
 import ClassifiedsUploadForm from "./ClassifiedsUploadForm";
 import { checkPublisherApproval } from '@/lib/publisherAuth';
 import { aiPdfProcessor } from '../lib/aiPdfProcessor';
+import { getAuthorizationHeaders } from '@/lib/clientAuth';
 import GrammarChecker from './GrammarChecker';
 import MultiStoryPreview from './MultiStoryPreview';
 import { useRouter } from 'next/navigation';
@@ -839,7 +840,11 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
       const uploadForm = new FormData();
       uploadForm.append('imageFile', file);
 
-      const response = await fetch('/api/upload-image', { method: 'POST', body: uploadForm });
+      const response = await fetch('/api/upload-image', {
+        method: 'POST',
+        headers: await getAuthorizationHeaders(),
+        body: uploadForm,
+      });
       const result = await response.json();
 
       if (!response.ok || !result.success) throw new Error(result.error || 'Image upload failed');
