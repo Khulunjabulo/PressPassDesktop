@@ -3,6 +3,7 @@ import Stripe from 'stripe';
 import { getFirestoreDb } from '@/lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
 import { authenticateRequest } from '@/lib/serverAuth';
+import { getPaymentDocumentRef } from '@/lib/paymentRecords';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -23,20 +24,17 @@ export async function POST(request) {
     }
 
     const db = getFirestoreDb();
-    const paymentSnapshot = await db.collection('payments')
-      .where('paymentIntentId', '==', paymentIntent.id)
-      .limit(1)
-      .get();
-    if (paymentSnapshot.empty) {
+    const paymentRef = await getPaymentDocumentRef(db, paymentIntent.id);
+    const paymentSnapshot = await paymentRef.get();
+    if (!paymentSnapshot.exists) {
       return NextResponse.json({ success: false, error: 'Payment record not found' }, { status: 404 });
     }
-    const paymentDoc = paymentSnapshot.docs[0];
-    if (paymentDoc.data().ownerUid !== identity.uid) {
+    if (paymentSnapshot.data().ownerUid !== identity.uid) {
       return NextResponse.json({ success: false, error: 'Payment record not found' }, { status: 404 });
     }
     if (
-      paymentDoc.data().amountInCents !== paymentIntent.amount ||
-      paymentDoc.data().currency?.toLowerCase() !== paymentIntent.currency
+      paymentSnapshot.data().amountInCents !== paymentIntent.amount ||
+      paymentSnapshot.data().currency?.toLowerCase() !== paymentIntent.currency
     ) {
       return NextResponse.json({ success: false, error: 'Payment details do not match the stored order' }, { status: 409 });
     }
@@ -60,7 +58,7 @@ export async function POST(request) {
       lastError: paymentIntent.last_payment_error?.message || null,
       failureReason,
     };
-    await paymentDoc.ref.update(paymentUpdate);
+    await paymentRef.update(paymentUpdate);
 
     if (isSuccessful && paymentIntent.metadata?.type === 'ad_extension') {
       const { adId, adCollection, extensionDays } = paymentIntent.metadata;
@@ -75,7 +73,7 @@ export async function POST(request) {
       const adRef = db.collection(adCollection).doc(adId);
       await db.runTransaction(async (transaction) => {
         const [currentPayment, adSnapshot] = await Promise.all([
-          transaction.get(paymentDoc.ref),
+          transaction.get(paymentRef),
           transaction.get(adRef),
         ]);
         if (currentPayment.data()?.adExtensionApplied) return;
@@ -121,7 +119,7 @@ export async function POST(request) {
             updatedAt: Timestamp.now(),
           });
         }
-        transaction.update(paymentDoc.ref, {
+        transaction.update(paymentRef, {
           adExtensionApplied: true,
           adExtensionAppliedAt: Timestamp.now(),
         });
@@ -132,7 +130,7 @@ export async function POST(request) {
       success: true,
       verified: isSuccessful,
       paymentIntentId: paymentIntent.id,
-      firebaseDocId: paymentDoc.id,
+      firebaseDocId: paymentRef.id,
       amount,
       currency,
       metadata: paymentIntent.metadata || {},

@@ -187,9 +187,11 @@ function ManageAdsContent() {
     try {
       setProcessing(true);
 
-      const currentEndDate = selectedAd.schedule?.endDate 
-        ? new Date(selectedAd.schedule.endDate) 
-        : new Date();
+      const currentEndDate = selectedAd.endDate
+        ? new Date(selectedAd.endDate)
+        : selectedAd.schedule?.endDate
+          ? new Date(selectedAd.schedule.endDate)
+          : new Date();
       const newEndDate = new Date(currentEndDate);
       newEndDate.setDate(newEndDate.getDate() + extensionDays);
 
@@ -200,8 +202,15 @@ function ManageAdsContent() {
       
       const metadata = {
         type: 'ad_extension',
+        product: 'display_ad',
         adId: selectedAd.id,
         extensionDays: extensionDays,
+        duration: {
+          type: 'day',
+          quantity: extensionDays,
+          startDate: currentEndDate.toISOString(),
+          endDate: newEndDate.toISOString(),
+        },
         originalEndDate: currentEndDate.toISOString(),
         newEndDate: newEndDate.toISOString(),
         publisherId: publisherId,

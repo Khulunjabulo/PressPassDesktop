@@ -67,6 +67,8 @@ async function loadArticles() {
     if (!publisherNames.has(publisherId)) continue; // article under a deleted publisher: skip, like before
 
     const data = articleDoc.data();
+    const hasNonPublicStatus = data.status != null && data.status !== '' && data.status !== 'published';
+    if (data.isDraft === true || data.isDraft === 'true' || hasNonPublicStatus) continue;
     const author = data.author || data.authorName || 'Unknown Author';
 
     articles.push({

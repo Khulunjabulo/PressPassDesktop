@@ -73,9 +73,10 @@ async function verifyPassword(email, password) {
 function authErrorMessage(code) {
   switch (code) {
     case 'EMAIL_NOT_FOUND':
-      return 'No account found with this email address';
     case 'INVALID_PASSWORD':
-      return 'Incorrect password';
+    case 'INVALID_LOGIN_CREDENTIALS':
+    case 'USER_NOT_FOUND':
+      return 'Invalid email or password';
     case 'INVALID_EMAIL':
       return 'Invalid email address format';
     case 'USER_DISABLED':
@@ -141,7 +142,7 @@ export async function POST(request) {
     let firebaseUid;
     if (hasIdToken) {
       try {
-        const decoded = await getAuth().verifyIdToken(idToken.trim());
+        const decoded = await getAuth().verifyIdToken(idToken.trim(), true);
         firebaseUid = decoded.uid;
       } catch (tokenError) {
         const code = String(tokenError?.code || '');
@@ -149,7 +150,9 @@ export async function POST(request) {
           code.includes('id-token-expired') ||
           code.includes('id-token-revoked') ||
           code.includes('invalid-id-token') ||
-          code.includes('argument-error')
+          code.includes('argument-error') ||
+          code.includes('user-disabled') ||
+          code.includes('user-not-found')
         ) {
           return fail('Your session has expired. Please sign in again.', 401);
         }

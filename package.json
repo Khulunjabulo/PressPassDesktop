@@ -3,12 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test tests/adPricing.test.js",
+    "test": "node --test tests/adPricing.test.js tests/adImages.test.js tests/publisherApproval.test.js",
     "test:k6": "k6 run loadtest/presspass.k6.js"
   },
   "dependencies": {
@@ -30,6 +33,7 @@
     "react-dom": "^19.2.1",
     "recharts": "^3.7.0",
     "rss-parser": "^3.13.0",
+    "sharp": "^0.35.5",
     "stripe": "^20.0.0",
     "uuid": "^13.0.0"
   },

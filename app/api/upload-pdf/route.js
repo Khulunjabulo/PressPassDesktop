@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
 import { v2 as cloudinary } from 'cloudinary';
-import { authenticateRequest } from '../../../lib/serverAuth';
+import { authenticateRequest, hasPublisherApproval } from '../../../lib/serverAuth';
 
 const MAX_PDF_SIZE_BYTES = 20 * 1024 * 1024;
 const PDF_SIGNATURE = Buffer.from('%PDF-');
@@ -65,7 +65,7 @@ export async function POST(req) {
     const author = formData.get('author');
     const isDraftValue = formData.get('isDraft');
     const isDraft = isDraftValue === 'true';
-    if (!isDraft && identity.profile.isVerified !== true && identity.profile.isApproved !== true) {
+    if (!isDraft && !hasPublisherApproval(identity.profile)) {
       return NextResponse.json({ success: false, error: 'Publisher approval is required to publish' }, { status: 403 });
     }
 
@@ -137,7 +137,7 @@ export async function POST(req) {
       status: isDraft ? 'draft' : 'published',
 
       // Metadata
-      publisherId: identity.roleDocumentId,
+      publisherId: submittedPublisherId,
       publisherName: typeof identity.profile.companyName === 'string' ? identity.profile.companyName : '',
       wordCount: 0,
       readingTime: 5,
@@ -156,7 +156,7 @@ export async function POST(req) {
 
     // Save lightweight document to Firestore
     const db = getFirestoreDb();
-    const publisherRef = db.collection('publishers').doc(identity.roleDocumentId);
+    const publisherRef = db.collection('publishers').doc(submittedPublisherId);
     const collectionName = isDraft ? 'drafts' : 'articles';
 
     const docRef = await publisherRef.collection(collectionName).add(articleData);

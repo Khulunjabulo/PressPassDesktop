@@ -3,9 +3,10 @@ import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { uploadToCloudinary, deleteFromCloudinary } from '../../../lib/cloudinary';
 import { Timestamp } from 'firebase-admin/firestore';
-import { authenticateRequest } from '../../../lib/serverAuth';
+import { authenticateRequest, hasPublisherApproval } from '../../../lib/serverAuth';
 
 const MAX_MEDIA_SIZE_BYTES = 10 * 1024 * 1024;
+const MAX_UPLOAD_REQUEST_SIZE_BYTES = MAX_MEDIA_SIZE_BYTES + 64 * 1024;
 const IMAGE_SIGNATURES = {
   'image/jpeg': (buffer) => buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff,
   'image/png': (buffer) => buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
@@ -24,17 +25,52 @@ function normalizePublisherId(publisherId) {
   return publisherId.replace(/^publisher_/, '');
 }
 
+async function readBoundedFormRequest(request) {
+  const contentLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_REQUEST_SIZE_BYTES) {
+    return { response: NextResponse.json({ success: false, error: 'File size must be less than 10 MB' }, { status: 413 }) };
+  }
+
+  const reader = request.body?.getReader();
+  if (!reader) {
+    return { response: NextResponse.json({ success: false, error: 'Invalid multipart request body' }, { status: 400 }) };
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > MAX_UPLOAD_REQUEST_SIZE_BYTES) {
+      try {
+        await reader.cancel();
+      } catch (error) {
+        console.warn('Could not cancel oversized media upload:', error.message);
+      }
+      return { response: NextResponse.json({ success: false, error: 'File size must be less than 10 MB' }, { status: 413 }) };
+    }
+    chunks.push(Buffer.from(value));
+  }
+
+  const headers = new Headers(request.headers);
+  headers.delete('content-length');
+  headers.delete('transfer-encoding');
+  return {
+    request: new Request(request.url, {
+      method: 'POST',
+      headers,
+      body: Buffer.concat(chunks),
+    }),
+  };
+}
+
 export async function POST(req) {
   try {
     const identity = await authenticateRequest(req, 'publisher');
     if (identity.response) return identity.response;
-    if (identity.profile.isVerified !== true && identity.profile.isApproved !== true) {
+    if (!hasPublisherApproval(identity.profile)) {
       return NextResponse.json({ success: false, error: 'Publisher approval is required' }, { status: 403 });
-    }
-
-    const contentLength = Number(req.headers.get('content-length'));
-    if (Number.isFinite(contentLength) && contentLength > MAX_MEDIA_SIZE_BYTES + 64 * 1024) {
-      return NextResponse.json({ success: false, error: 'File size must be less than 10 MB' }, { status: 413 });
     }
 
     const contentType = req.headers.get('content-type') || '';
@@ -46,7 +82,9 @@ export async function POST(req) {
       );
     }
 
-    const formData = await req.formData();
+    const boundedRequest = await readBoundedFormRequest(req);
+    if (boundedRequest.response) return boundedRequest.response;
+    const formData = await boundedRequest.request.formData();
     const file = formData.get('file');
     const rawPublisherId = formData.get('publisherId');
     const rawTemplateId = formData.get('templateId');
@@ -153,6 +191,9 @@ export async function POST(req) {
       try {
         duration = JSON.parse(durationJson);
         const quantity = Number(duration?.quantity);
+        if (!['day', 'week', 'month'].includes(duration?.type)) {
+          return NextResponse.json({ success: false, error: 'Invalid ad duration' }, { status: 400 });
+        }
         const maximumQuantity = { day: 365, week: 52, month: 12 }[duration?.type];
         if (
           !duration || !maximumQuantity ||

@@ -2,7 +2,7 @@
 import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
-import { authenticateRequest } from '../../../lib/serverAuth';
+import { authenticateRequest, hasPublisherApproval } from '../../../lib/serverAuth';
 
 async function authorizePublisher(request, publisherId) {
   const identity = await authenticateRequest(request, 'publisher');
@@ -38,8 +38,7 @@ export async function POST(req) {
         { status: 400 }
       );
     }
-    if (authorization.identity.profile.isVerified !== true &&
-        authorization.identity.profile.isApproved !== true) {
+    if (!hasPublisherApproval(authorization.identity.profile)) {
       return NextResponse.json({ success: false, error: 'Publisher approval is required to publish' }, { status: 403 });
     }
 

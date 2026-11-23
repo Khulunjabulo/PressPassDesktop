@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { v4 as uuidv4 } from 'uuid';
 import { Timestamp } from 'firebase-admin/firestore';
-import { authenticateRequest } from '../../../lib/serverAuth';
+import { authenticateRequest, hasPublisherApproval } from '../../../lib/serverAuth';
 
 // GET handler - Retrieve articles and drafts with PDF support
 export async function GET(req) {
@@ -280,7 +280,7 @@ export async function POST(req) {
     console.log('📝 Saving article for publisherId:', publisherId);
 
     const isDraft = data.isDraft === 'true' || data.isDraft === true;
-    if (!isDraft && identity.profile.isVerified !== true && identity.profile.isApproved !== true) {
+    if (!isDraft && !hasPublisherApproval(identity.profile)) {
       return NextResponse.json({ success: false, error: 'Publisher approval is required to publish' }, { status: 403 });
     }
     const status = isDraft ? 'draft' : 'published';

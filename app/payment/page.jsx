@@ -139,6 +139,13 @@ function PaymentPageContent({
       console.log('📥 [PAYMENT-PAGE] Payment intent response:', data);
       
       if (data.success) {
+        if (data.alreadyPaid) {
+          await completePayment({ id: data.paymentIntentId, status: 'succeeded' });
+          return;
+        }
+        if (typeof data.clientSecret !== 'string' || !data.clientSecret) {
+          throw new Error('Payment could not be resumed. Please contact support.');
+        }
         console.log('✅ [PAYMENT-PAGE] Payment intent created:', {
           paymentIntentId: data.paymentIntentId,
           amount: data.amount,
@@ -340,7 +347,7 @@ function PaymentPageContent({
       metadata: verifyData.metadata
     });
 
-    if (metadata.type === 'ad_space') {
+    if (metadata.type === 'ad_space' && metadata.product !== 'display_ad') {
       await activateAd(paymentIntent.id);
     }
 

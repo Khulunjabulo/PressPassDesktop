@@ -2,10 +2,115 @@ import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { getFirestoreDb } from '@/lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
-import { authenticateRequest } from '@/lib/serverAuth';
+import { authenticateRequest, hasPublisherApproval } from '@/lib/serverAuth';
 import { calculateAdPrice } from '@/lib/adPricing';
+import { getPaymentDocumentRef } from '@/lib/paymentRecords';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+const PAYABLE_PAYMENT_INTENT_STATUSES = new Set([
+  'requires_payment_method',
+  'requires_confirmation',
+  'requires_action',
+  'processing',
+  'requires_capture',
+]);
+
+function getUploadAttemptInputs(pendingAd) {
+  const duration = pendingAd.duration || {};
+  return {
+    templateId: String(pendingAd.templateId),
+    deviceType: String(pendingAd.deviceType || ''),
+    durationType: String(duration.type || ''),
+    durationQuantity: Number(duration.quantity),
+    durationStartDate: String(duration.startDate || ''),
+    durationEndDate: String(duration.endDate || ''),
+  };
+}
+
+function matchesUploadAttemptInputs(attempt, pendingAd) {
+  const inputs = getUploadAttemptInputs(pendingAd);
+  return attempt?.inputs &&
+    Object.keys(inputs).every((key) => attempt.inputs[key] === inputs[key]);
+}
+
+function isValidUploadAttempt(attempt, pendingAd, ownerUid, uploadId) {
+  return matchesUploadAttemptInputs(attempt, pendingAd) &&
+    Number.isFinite(attempt.amount) &&
+    Number.isSafeInteger(attempt.amountInCents) &&
+    attempt.amountInCents > 0 &&
+    Math.round(attempt.amount * 100) === attempt.amountInCents &&
+    attempt.paymentMetadata?.type === 'ad_space' &&
+    attempt.paymentMetadata?.ownerUid === ownerUid &&
+    attempt.paymentMetadata?.uploadId === uploadId &&
+    attempt.idempotencyKey === `ad-payment-${uploadId}`;
+}
+
+async function respondWithExistingUploadIntent(db, pendingRef, identity, uploadId) {
+  const pendingSnapshot = await pendingRef.get();
+  if (!pendingSnapshot.exists || pendingSnapshot.data().ownerUid !== identity.uid) {
+    return NextResponse.json({ success: false, error: 'Pending ad upload not found' }, { status: 404 });
+  }
+
+  const pendingAd = pendingSnapshot.data();
+  if (!pendingAd.paymentIntentId) {
+    return NextResponse.json({ success: false, error: 'Payment attempt is not available' }, { status: 409 });
+  }
+
+  const paymentIntent = await stripe.paymentIntents.retrieve(pendingAd.paymentIntentId);
+  if (
+    paymentIntent.metadata?.type !== 'ad_space' ||
+    paymentIntent.metadata?.ownerUid !== identity.uid ||
+    paymentIntent.metadata?.uploadId !== uploadId ||
+    paymentIntent.currency !== 'zar' ||
+    paymentIntent.amount !== Math.round(Number(pendingAd.paymentAmount) * 100)
+  ) {
+    return NextResponse.json({ success: false, error: 'Payment could not be verified for this upload' }, { status: 409 });
+  }
+
+  const paymentRef = await getPaymentDocumentRef(db, paymentIntent.id);
+  await paymentRef.set({
+    paymentIntentId: paymentIntent.id,
+    amount: paymentIntent.amount / 100,
+    amountInCents: paymentIntent.amount,
+    amountReceived: paymentIntent.amount_received / 100,
+    currency: paymentIntent.currency.toUpperCase(),
+    status: paymentIntent.status === 'succeeded'
+      ? 'successful'
+      : paymentIntent.status === 'canceled' ? 'canceled' : 'pending',
+    stripeStatus: paymentIntent.status,
+    ownerUid: identity.uid,
+    metadata: paymentIntent.metadata,
+    updatedAt: Timestamp.now(),
+  }, { merge: true });
+
+  if (paymentIntent.status === 'succeeded') {
+    return NextResponse.json({
+      success: true,
+      alreadyPaid: true,
+      paymentIntentId: paymentIntent.id,
+      amount: paymentIntent.amount / 100,
+      currency: paymentIntent.currency.toUpperCase(),
+    });
+  }
+
+  if (!PAYABLE_PAYMENT_INTENT_STATUSES.has(paymentIntent.status) || !paymentIntent.client_secret) {
+    return NextResponse.json({
+      success: false,
+      error: paymentIntent.status === 'canceled'
+        ? 'This payment was canceled. Contact support to restart checkout.'
+        : 'This payment can no longer be resumed.',
+    }, { status: 409 });
+  }
+
+  return NextResponse.json({
+    success: true,
+    clientSecret: paymentIntent.client_secret,
+    paymentIntentId: paymentIntent.id,
+    amount: paymentIntent.amount / 100,
+    amountInCents: paymentIntent.amount,
+    currency: paymentIntent.currency.toUpperCase(),
+  });
+}
 
 export async function POST(request) {
   try {
@@ -17,26 +122,37 @@ export async function POST(request) {
       );
     }
 
-    const isDisplayAd = body.metadata.type === 'ad_space' && body.metadata.product === 'display_ad';
+    const { metadata } = body;
+    const hasUploadIdField = Object.hasOwn(metadata, 'uploadId');
+    const hasUploadId = typeof metadata.uploadId === 'string' && metadata.uploadId.length > 0;
+    const isAdSpace = metadata.type === 'ad_space';
+    if (isAdSpace && (
+      hasUploadIdField !== hasUploadId ||
+      (hasUploadIdField && metadata.product !== undefined) ||
+      (!hasUploadIdField && metadata.product !== 'display_ad')
+    )) {
+      return NextResponse.json({ success: false, error: 'Conflicting ad product details' }, { status: 400 });
+    }
+    const checkoutProduct = isAdSpace
+      ? hasUploadId ? 'upload' : 'display_ad'
+      : metadata.type === 'ad_extension' ? 'extension' : null;
+    const isDisplayAd = checkoutProduct === 'display_ad';
     const identity = isDisplayAd
       ? await authenticateRequest(request)
       : await authenticateRequest(request, 'publisher');
     if (identity.response) return identity.response;
-    if (
-      !isDisplayAd &&
-      identity.profile.isVerified !== true && identity.profile.isApproved !== true
-    ) {
+    if (!isDisplayAd && !hasPublisherApproval(identity.profile)) {
       return NextResponse.json({ success: false, error: 'Publisher approval is required' }, { status: 403 });
     }
 
-    const { metadata } = body;
     const db = getFirestoreDb();
     let amount;
     let paymentMetadata;
     let idempotencyKey;
     let pendingRef = null;
+    let uploadAttempt = null;
 
-    if (metadata.type === 'ad_space' && typeof metadata.uploadId === 'string' && metadata.uploadId) {
+    if (checkoutProduct === 'upload') {
       pendingRef = db.collection('pendingAdUploads').doc(metadata.uploadId);
       const pendingSnapshot = await pendingRef.get();
       if (!pendingSnapshot.exists || pendingSnapshot.data().ownerUid !== identity.uid) {
@@ -44,25 +160,82 @@ export async function POST(request) {
       }
 
       const pendingAd = pendingSnapshot.data();
-      if (pendingAd.paymentIntentId || pendingAd.paymentStatus === 'completed') {
-        return NextResponse.json({ success: false, error: 'Payment has already been created for this upload' }, { status: 409 });
+      if (pendingAd.paymentIntentId) {
+        return respondWithExistingUploadIntent(db, pendingRef, identity, metadata.uploadId);
+      }
+      if (pendingAd.paymentStatus === 'completed') {
+        return NextResponse.json({ success: false, error: 'Payment has already been completed for this upload' }, { status: 409 });
       }
       const duration = pendingAd.duration;
-      amount = await calculateAdPrice(db, pendingAd.templateId, duration?.type, duration?.quantity);
-      paymentMetadata = {
-        type: 'ad_space',
-        ownerUid: identity.uid,
-        publisherId: pendingAd.publisherId,
-        uploadId: metadata.uploadId,
-        templateId: String(pendingAd.templateId),
-        deviceType: pendingAd.deviceType,
-        duration_type: duration.type,
-        duration_quantity: String(duration.quantity),
-        duration_startDate: duration.startDate,
-        duration_endDate: duration.endDate || '',
-      };
-      idempotencyKey = `ad-payment-${metadata.uploadId}`;
-    } else if (metadata.type === 'ad_space' && metadata.product === 'display_ad') {
+      const existingAttempt = pendingAd.paymentAttempt;
+      if (existingAttempt) {
+        if (!isValidUploadAttempt(existingAttempt, pendingAd, identity.uid, metadata.uploadId)) {
+          return NextResponse.json({ success: false, error: 'Stored payment quote is invalid' }, { status: 409 });
+        }
+        uploadAttempt = existingAttempt;
+      } else {
+        amount = await calculateAdPrice(db, pendingAd.templateId, duration?.type, duration?.quantity);
+        paymentMetadata = {
+          type: 'ad_space',
+          ownerUid: identity.uid,
+          publisherId: pendingAd.publisherId,
+          uploadId: metadata.uploadId,
+          templateId: String(pendingAd.templateId),
+          deviceType: pendingAd.deviceType,
+          duration_type: duration.type,
+          duration_quantity: String(duration.quantity),
+          duration_startDate: duration.startDate,
+          duration_endDate: duration.endDate || '',
+        };
+        uploadAttempt = {
+          amount,
+          amountInCents: Math.round(amount * 100),
+          paymentMetadata,
+          idempotencyKey: `ad-payment-${metadata.uploadId}`,
+          inputs: getUploadAttemptInputs(pendingAd),
+          status: 'creating',
+          createdAt: Timestamp.now(),
+        };
+      }
+
+      const persistedAttempt = await db.runTransaction(async (transaction) => {
+        const currentSnapshot = await transaction.get(pendingRef);
+        if (!currentSnapshot.exists || currentSnapshot.data().ownerUid !== identity.uid) {
+          return { error: 'Pending ad upload not found', status: 404 };
+        }
+        const currentAd = currentSnapshot.data();
+        if (currentAd.paymentIntentId) return { paymentIntentId: currentAd.paymentIntentId };
+        if (currentAd.paymentStatus === 'completed') return { error: 'Payment has already been completed for this upload', status: 409 };
+        if (currentAd.paymentAttempt) {
+          if (!isValidUploadAttempt(currentAd.paymentAttempt, currentAd, identity.uid, metadata.uploadId)) {
+            return { error: 'Stored payment quote no longer matches this upload', status: 409 };
+          }
+          return { attempt: currentAd.paymentAttempt };
+        }
+        if (!isValidUploadAttempt(uploadAttempt, currentAd, identity.uid, metadata.uploadId)) {
+          return { error: 'Ad upload changed while preparing payment', status: 409 };
+        }
+        transaction.update(pendingRef, {
+          paymentAttempt: uploadAttempt,
+          updatedAt: Timestamp.now(),
+        });
+        return { attempt: uploadAttempt };
+      });
+
+      if (persistedAttempt.error) {
+        return NextResponse.json({ success: false, error: persistedAttempt.error }, { status: persistedAttempt.status });
+      }
+      if (persistedAttempt.paymentIntentId) {
+        return respondWithExistingUploadIntent(db, pendingRef, identity, metadata.uploadId);
+      }
+      uploadAttempt = persistedAttempt.attempt;
+      if (!isValidUploadAttempt(uploadAttempt, pendingSnapshot.data(), identity.uid, metadata.uploadId)) {
+        return NextResponse.json({ success: false, error: 'Stored payment quote is invalid' }, { status: 409 });
+      }
+      amount = uploadAttempt.amount;
+      paymentMetadata = uploadAttempt.paymentMetadata;
+      idempotencyKey = uploadAttempt.idempotencyKey;
+    } else if (checkoutProduct === 'display_ad') {
       const durationDays = Number(metadata.durationDays);
       if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 365) {
         return NextResponse.json({ success: false, error: 'Invalid ad duration' }, { status: 400 });
@@ -77,7 +250,7 @@ export async function POST(request) {
         durationDays: String(durationDays),
         adType: typeof metadata.adType === 'string' ? metadata.adType.slice(0, 40) : '',
       };
-    } else if (metadata.type === 'ad_extension' && typeof metadata.adId === 'string' && metadata.adId) {
+    } else if (checkoutProduct === 'extension' && typeof metadata.adId === 'string' && metadata.adId) {
       const quantity = Number(metadata.duration?.quantity);
       const durationType = metadata.duration?.type;
       const maxQuantity = { day: 365, week: 52, month: 12 }[durationType];
@@ -107,7 +280,25 @@ export async function POST(request) {
       ) {
         return NextResponse.json({ success: false, error: 'Forbidden' }, { status: 403 });
       }
-      amount = await calculateAdPrice(db, adData.templateId, durationType, quantity);
+      const isPaidDisplayAd = adCollection === 'advertisements' &&
+        typeof adData.paymentIntentId === 'string' &&
+        adData.paymentIntentId.length > 0;
+      if (adCollection === 'advertisements' && !isPaidDisplayAd) {
+        return NextResponse.json({ success: false, error: 'This ad is not eligible for paid extensions' }, { status: 409 });
+      }
+      if (isPaidDisplayAd && (
+        adData.status !== 'active' ||
+        (adData.approved !== true && adData.approved !== 'true')
+      )) {
+        return NextResponse.json({ success: false, error: 'Only approved active ads can be extended' }, { status: 409 });
+      }
+      if (!isPaidDisplayAd && (
+        !Number.isInteger(Number(adData.templateId)) ||
+        Number(adData.templateId) < 1 ||
+        Number(adData.templateId) > 5
+      )) {
+        return NextResponse.json({ success: false, error: 'This ad is not eligible for paid extensions' }, { status: 409 });
+      }
       const currentEndDate = adData.duration?.endDate
         ? new Date(adData.duration.endDate)
         : adData.schedule?.endDate?.toDate
@@ -123,8 +314,12 @@ export async function POST(request) {
       if (durationType === 'week') extendedEndDate.setUTCDate(extendedEndDate.getUTCDate() + quantity * 7);
       if (durationType === 'month') extendedEndDate.setUTCMonth(extendedEndDate.getUTCMonth() + quantity);
       const extensionDays = Math.ceil((extendedEndDate - currentEndDate) / 86400000);
+      amount = isPaidDisplayAd
+        ? extensionDays * 10
+        : await calculateAdPrice(db, adData.templateId, durationType, quantity);
       paymentMetadata = {
         type: 'ad_extension',
+        ...(isPaidDisplayAd ? { product: 'display_ad' } : {}),
         ownerUid: identity.uid,
         publisherId: identity.uid,
         adId: metadata.adId,
@@ -166,20 +361,32 @@ export async function POST(request) {
       stripeStatus: paymentIntent.status,
     };
 
-    const paymentRef = await db.collection('payments')
-      .where('paymentIntentId', '==', paymentIntent.id)
-      .limit(1)
-      .get();
-    if (paymentRef.empty) {
-      await db.collection('payments').add(paymentRecord);
-    }
+    const paymentRef = await getPaymentDocumentRef(db, paymentIntent.id);
+    await paymentRef.set(paymentRecord, { merge: true });
     if (pendingRef) {
-      await pendingRef.update({
-        paymentIntentId: paymentIntent.id,
-        paymentStatus: 'pending',
-        paymentAmount: amount,
-        paymentCurrency: 'ZAR',
-        updatedAt: Timestamp.now(),
+      await db.runTransaction(async (transaction) => {
+        const currentSnapshot = await transaction.get(pendingRef);
+        if (!currentSnapshot.exists || currentSnapshot.data().ownerUid !== identity.uid) {
+          throw new Error('Pending ad upload changed before payment could be bound');
+        }
+        const currentAd = currentSnapshot.data();
+        if (currentAd.paymentIntentId && currentAd.paymentIntentId !== paymentIntent.id) {
+          throw new Error('A different payment is already bound to this upload');
+        }
+        if (
+          currentAd.paymentAttempt?.idempotencyKey !== uploadAttempt.idempotencyKey ||
+          currentAd.paymentAttempt?.amountInCents !== uploadAttempt.amountInCents
+        ) {
+          throw new Error('Stored payment quote changed before payment could be bound');
+        }
+        transaction.update(pendingRef, {
+          paymentIntentId: paymentIntent.id,
+          paymentStatus: 'pending',
+          paymentAmount: uploadAttempt.amount,
+          paymentCurrency: 'ZAR',
+          paymentAttempt: { ...uploadAttempt, status: 'bound', paymentIntentId: paymentIntent.id },
+          updatedAt: Timestamp.now(),
+        });
       });
     }
 

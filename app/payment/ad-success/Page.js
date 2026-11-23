@@ -59,7 +59,7 @@ function AdSuccessContent() {
 
       const adResponse = await fetch('/api/ads', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...await getAuthorizationHeaders() },
         body: JSON.stringify(adData),
       });
 

@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { getFirestoreDb } from '@/lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
+import { getPaymentDocumentRef } from '@/lib/paymentRecords';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
@@ -124,11 +125,8 @@ async function handlePaymentSucceeded(paymentIntent, db) {
     currency: paymentIntent.currency.toUpperCase()
   });
 
-  const paymentsRef = db.collection('payments');
-  const querySnapshot = await paymentsRef
-    .where('paymentIntentId', '==', paymentIntent.id)
-    .limit(1)
-    .get();
+  const paymentRef = await getPaymentDocumentRef(db, paymentIntent.id);
+  const existingPayment = await paymentRef.get();
 
   const paymentData = {
     status: 'successful',
@@ -138,18 +136,18 @@ async function handlePaymentSucceeded(paymentIntent, db) {
     currency: paymentIntent.currency.toUpperCase(),
     succeededAt: Timestamp.now(),
     updatedAt: Timestamp.now(),
-    metadata: paymentIntent.metadata || {}
+    metadata: paymentIntent.metadata || {},
+    ...(paymentIntent.metadata?.ownerUid ? { ownerUid: paymentIntent.metadata.ownerUid } : {}),
+    paymentIntentId: paymentIntent.id,
   };
 
-  if (!querySnapshot.empty) {
-    const paymentDoc = querySnapshot.docs[0];
-    await paymentsRef.doc(paymentDoc.id).update(paymentData);
-    console.log('📝 [WEBHOOK] Payment record updated:', paymentDoc.id);
+  if (existingPayment.exists) {
+    await paymentRef.update(paymentData);
+    console.log('📝 [WEBHOOK] Payment record updated:', paymentRef.id);
   } else {
-    paymentData.paymentIntentId = paymentIntent.id;
     paymentData.createdAt = Timestamp.now();
-    const newDoc = await paymentsRef.add(paymentData);
-    console.log('📄 [WEBHOOK] New payment record created:', newDoc.id);
+    await paymentRef.set(paymentData);
+    console.log('📄 [WEBHOOK] New payment record created:', paymentRef.id);
   }
 }
 
@@ -162,11 +160,8 @@ async function handlePaymentFailed(paymentIntent, db) {
     error: paymentIntent.last_payment_error?.message
   });
 
-  const paymentsRef = db.collection('payments');
-  const querySnapshot = await paymentsRef
-    .where('paymentIntentId', '==', paymentIntent.id)
-    .limit(1)
-    .get();
+  const paymentRef = await getPaymentDocumentRef(db, paymentIntent.id);
+  const existingPayment = await paymentRef.get();
 
   const failureCode = paymentIntent.last_payment_error?.code || 'unknown_error';
   const failureMessage = paymentIntent.last_payment_error?.message || 'Payment failed';
@@ -196,18 +191,18 @@ async function handlePaymentFailed(paymentIntent, db) {
     lastError: paymentIntent.last_payment_error,
     failedAt: Timestamp.now(),
     updatedAt: Timestamp.now(),
-    metadata: paymentIntent.metadata || {}
+    metadata: paymentIntent.metadata || {},
+    ...(paymentIntent.metadata?.ownerUid ? { ownerUid: paymentIntent.metadata.ownerUid } : {}),
+    paymentIntentId: paymentIntent.id,
   };
 
-  if (!querySnapshot.empty) {
-    const paymentDoc = querySnapshot.docs[0];
-    await paymentsRef.doc(paymentDoc.id).update(paymentData);
-    console.log('📝 [WEBHOOK] Failed payment record updated:', paymentDoc.id);
+  if (existingPayment.exists) {
+    await paymentRef.update(paymentData);
+    console.log('📝 [WEBHOOK] Failed payment record updated:', paymentRef.id);
   } else {
-    paymentData.paymentIntentId = paymentIntent.id;
     paymentData.createdAt = Timestamp.now();
-    const newDoc = await paymentsRef.add(paymentData);
-    console.log('📄 [WEBHOOK] New failed payment record created:', newDoc.id);
+    await paymentRef.set(paymentData);
+    console.log('📄 [WEBHOOK] New failed payment record created:', paymentRef.id);
   }
 }
 
@@ -218,11 +213,8 @@ async function handlePaymentCanceled(paymentIntent, db) {
     reason: paymentIntent.cancellation_reason
   });
 
-  const paymentsRef = db.collection('payments');
-  const querySnapshot = await paymentsRef
-    .where('paymentIntentId', '==', paymentIntent.id)
-    .limit(1)
-    .get();
+  const paymentRef = await getPaymentDocumentRef(db, paymentIntent.id);
+  const existingPayment = await paymentRef.get();
 
   const paymentData = {
     status: 'canceled',
@@ -232,10 +224,9 @@ async function handlePaymentCanceled(paymentIntent, db) {
     updatedAt: Timestamp.now()
   };
 
-  if (!querySnapshot.empty) {
-    const paymentDoc = querySnapshot.docs[0];
-    await paymentsRef.doc(paymentDoc.id).update(paymentData);
-    console.log('📝 [WEBHOOK] Canceled payment record updated:', paymentDoc.id);
+  if (existingPayment.exists) {
+    await paymentRef.update(paymentData);
+    console.log('📝 [WEBHOOK] Canceled payment record updated:', paymentRef.id);
   }
 }
 
@@ -249,14 +240,11 @@ async function handlePaymentCreated(paymentIntent, db) {
 
   // This usually happens via the create-payment-intent endpoint
   // But we can create/update here as a backup
-  const paymentsRef = db.collection('payments');
-  const querySnapshot = await paymentsRef
-    .where('paymentIntentId', '==', paymentIntent.id)
-    .limit(1)
-    .get();
+  const paymentRef = await getPaymentDocumentRef(db, paymentIntent.id);
+  const paymentSnapshot = await paymentRef.get();
 
-  if (querySnapshot.empty) {
-    await paymentsRef.add({
+  if (!paymentSnapshot.exists) {
+    await paymentRef.set({
       paymentIntentId: paymentIntent.id,
       amount: paymentIntent.amount / 100,
       amountInCents: paymentIntent.amount,
@@ -264,6 +252,7 @@ async function handlePaymentCreated(paymentIntent, db) {
       status: 'pending',
       stripeStatus: paymentIntent.status,
       metadata: paymentIntent.metadata || {},
+      ...(paymentIntent.metadata?.ownerUid ? { ownerUid: paymentIntent.metadata.ownerUid } : {}),
       createdAt: Timestamp.now(),
       updatedAt: Timestamp.now()
     });
@@ -280,15 +269,11 @@ async function handleChargeSucceeded(charge, db) {
   });
 
   if (charge.payment_intent) {
-    const paymentsRef = db.collection('payments');
-    const querySnapshot = await paymentsRef
-      .where('paymentIntentId', '==', charge.payment_intent)
-      .limit(1)
-      .get();
+    const paymentRef = await getPaymentDocumentRef(db, charge.payment_intent);
+    const paymentSnapshot = await paymentRef.get();
 
-    if (!querySnapshot.empty) {
-      const paymentDoc = querySnapshot.docs[0];
-      await paymentsRef.doc(paymentDoc.id).update({
+    if (paymentSnapshot.exists) {
+      await paymentRef.update({
         chargeId: charge.id,
         chargeSucceededAt: Timestamp.now(),
         updatedAt: Timestamp.now()
@@ -307,15 +292,11 @@ async function handleChargeFailed(charge, db) {
   });
 
   if (charge.payment_intent) {
-    const paymentsRef = db.collection('payments');
-    const querySnapshot = await paymentsRef
-      .where('paymentIntentId', '==', charge.payment_intent)
-      .limit(1)
-      .get();
+    const paymentRef = await getPaymentDocumentRef(db, charge.payment_intent);
+    const paymentSnapshot = await paymentRef.get();
 
-    if (!querySnapshot.empty) {
-      const paymentDoc = querySnapshot.docs[0];
-      await paymentsRef.doc(paymentDoc.id).update({
+    if (paymentSnapshot.exists) {
+      await paymentRef.update({
         chargeId: charge.id,
         chargeFailedAt: Timestamp.now(),
         chargeFailureCode: charge.failure_code,

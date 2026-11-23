@@ -30,7 +30,7 @@ function resolveImageUrl(data) {
     if (typeof c === 'string' && c.startsWith('data:')) continue;
     if (typeof c === 'string' && c.startsWith('http')) return c;
   }
-  if (data.content) {
+  if (typeof data.content === 'string') {
     const m = data.content.match(/https?:\/\/[^\s"'<>]+\.(?:jpg|jpeg|png|gif|webp|svg)/i);
     if (m) return m[0];
   }
@@ -39,7 +39,7 @@ function resolveImageUrl(data) {
 
 // ── Strip HTML tags (server-safe, no DOM) ───────────────────────────────────
 function stripHtml(html) {
-  if (!html) return '';
+  if (typeof html !== 'string' || !html) return '';
   return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
@@ -145,9 +145,13 @@ async function buildNewsSources() {
 
           if (articleDate) lastPosted = formatTimeAgo(articleDate);
 
-          const rawTitle   = stripHtml(data.title || 'Untitled');
+          const rawTitle   = stripHtml(typeof data.title === 'string' && data.title ? data.title : 'Untitled');
           const rawSummary = stripHtml(
-            data.summary || data.metaDescription || data.content || ''
+            typeof data.summary === 'string' && data.summary
+              ? data.summary
+              : typeof data.metaDescription === 'string' && data.metaDescription
+                ? data.metaDescription
+                : typeof data.content === 'string' ? data.content : ''
           );
 
           recentStory = {

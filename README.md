@@ -97,7 +97,7 @@ Apple Pay and Google Pay are exposed through Stripe's supported payment elements
 
 ### Requirements
 
-- Node.js supported by Next.js 16 (Node 20.9 or later recommended)
+- Node.js 24.15.0 or later in the Node 24 major line (required by the installed `isomorphic-dompurify` 4.8.0)
 - npm
 - Access to a configured Firebase project
 - k6 only if you intend to run the load test
@@ -112,6 +112,8 @@ npm run dev
 Open `http://localhost:3000`.
 
 Create `.env.local` in the project root and configure the variables needed by the features you enable. Never commit `.env.local`, service-account JSON, API secrets, or private keys.
+
+The repository pins Node 24.15.0 in `.nvmrc` and constrains `package.json` to `>=24.15.0 <25`. Configure the deployment's Node runtime to Node 24.x at 24.15.0 or newer as well; do not override it with an older Next.js-compatible runtime.
 
 ### Environment variables
 

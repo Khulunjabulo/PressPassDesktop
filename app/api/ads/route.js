@@ -8,7 +8,6 @@ import {
   doc, 
   getDocs, 
   addDoc, 
-  updateDoc, 
   deleteDoc, 
   query, 
   where, 
@@ -17,9 +16,77 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { getFirestoreDb } from '@/lib/firebase-admin';
+import { getPaymentDocumentRef } from '@/lib/paymentRecords';
+import { MAX_AD_IMAGE_BYTES, parseBase64Image, validateBase64Image, validateImage } from '@/lib/adImages';
 
 const COLLECTION_NAME = 'advertisements';
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+const VALID_AD_TYPES = ['mobile', 'banner', 'sidebar_rectangle', 'sidebar_skyscraper', 'sidebar_rectangle2'];
+const MAX_AD_REQUEST_BYTES = 2 * 1024 * 1024;
+let stripeClient;
+
+function getStripe() {
+  if (!process.env.STRIPE_SECRET_KEY) {
+    throw new Error('Stripe is not configured');
+  }
+  if (!stripeClient) stripeClient = new Stripe(process.env.STRIPE_SECRET_KEY);
+  return stripeClient;
+}
+
+function tooLargeResponse() {
+  return NextResponse.json({ success: false, error: 'Ad request body is too large' }, { status: 413 });
+}
+
+async function readJsonBody(request, maxBytes) {
+  const contentLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return { response: tooLargeResponse() };
+  }
+
+  const reader = request.body?.getReader();
+  if (!reader) {
+    return { response: NextResponse.json({ success: false, error: 'Invalid ad data' }, { status: 400 }) };
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch (error) {
+        console.warn('Could not cancel oversized ad request body:', error.message);
+      }
+      return { response: tooLargeResponse() };
+    }
+    chunks.push(Buffer.from(value));
+  }
+
+  try {
+    const body = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+    return { body };
+  } catch {
+    return { response: NextResponse.json({ success: false, error: 'Invalid ad data' }, { status: 400 }) };
+  }
+}
+
+function parseAdDate(value) {
+  if (value && typeof value.toDate === 'function') return value.toDate();
+  if (value == null || value === '') return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function isWithinDisplayWindow(ad, now = Date.now()) {
+  const startDate = parseAdDate(ad.startDate);
+  const endDate = parseAdDate(ad.endDate);
+  if (ad.paymentIntentId && (!startDate || !endDate)) return false;
+  if (ad.startDate != null && (!startDate || startDate.getTime() > now)) return false;
+  if (ad.endDate != null && (!endDate || endDate.getTime() <= now)) return false;
+  return true;
+}
 
 async function requireConfiguredAdmin(request) {
   const identity = await authenticateRequest(request);
@@ -31,6 +98,7 @@ async function requireConfiguredAdmin(request) {
 }
 
 async function createPaidDisplayAd(body, identity) {
+    const adType = body.adType == null || body.adType === '' ? 'banner' : body.adType;
     if (
       typeof body.paymentIntentId !== 'string' || !body.paymentIntentId ||
       typeof body.title !== 'string' || !body.title.trim() || body.title.length > 120 ||
@@ -39,9 +107,25 @@ async function createPaidDisplayAd(body, identity) {
       body.contactEmail.trim().toLowerCase() !== identity.decodedToken.email?.toLowerCase() ||
       typeof body.desktopImage !== 'string' || typeof body.mobileImage !== 'string' ||
       body.desktopImage.length > 410000 || body.mobileImage.length > 410000 ||
-      !validateBase64Image(body.desktopImage) || !validateBase64Image(body.mobileImage)
+      typeof adType !== 'string' || !VALID_AD_TYPES.includes(adType)
     ) {
       return NextResponse.json({ success: false, error: 'Invalid ad details' }, { status: 400 });
+    }
+
+    const desktopImage = parseBase64Image(body.desktopImage);
+    const mobileImage = parseBase64Image(body.mobileImage);
+    if (!desktopImage || !mobileImage) {
+      return NextResponse.json({ success: false, error: 'Invalid ad image' }, { status: 400 });
+    }
+    if (desktopImage.bytes.length > MAX_AD_IMAGE_BYTES || mobileImage.bytes.length > MAX_AD_IMAGE_BYTES) {
+      return NextResponse.json({ success: false, error: 'Ad images must each be 300 KB or smaller' }, { status: 413 });
+    }
+    const [validDesktopImage, validMobileImage] = await Promise.all([
+      validateImage(desktopImage),
+      validateImage(mobileImage),
+    ]);
+    if (!validDesktopImage || !validMobileImage) {
+      return NextResponse.json({ success: false, error: 'Invalid ad image content or dimensions' }, { status: 400 });
     }
 
     let destination;
@@ -54,20 +138,13 @@ async function createPaidDisplayAd(body, identity) {
       return NextResponse.json({ success: false, error: 'Invalid destination URL' }, { status: 400 });
     }
 
-    const imageData = [body.desktopImage, body.mobileImage];
-    for (const dataUrl of imageData) {
-      const base64 = dataUrl.split(',')[1] || '';
-      if (Buffer.from(base64, 'base64').length > 300 * 1024) {
-        return NextResponse.json({ success: false, error: 'Ad images must each be 300 KB or smaller' }, { status: 413 });
-      }
-    }
     const width = Number(body.dimensions?.width);
     const height = Number(body.dimensions?.height);
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 2000 || height > 2000) {
       return NextResponse.json({ success: false, error: 'Invalid ad dimensions' }, { status: 400 });
     }
 
-    const paymentIntent = await stripe.paymentIntents.retrieve(body.paymentIntentId);
+    const paymentIntent = await getStripe().paymentIntents.retrieve(body.paymentIntentId);
     const durationDays = Number(paymentIntent.metadata?.durationDays);
     if (
       paymentIntent.status !== 'succeeded' ||
@@ -88,15 +165,12 @@ async function createPaidDisplayAd(body, identity) {
     }
 
     const adminDb = getFirestoreDb();
-    const paymentSnapshot = await adminDb.collection('payments')
-      .where('paymentIntentId', '==', paymentIntent.id)
-      .limit(1)
-      .get();
-    if (paymentSnapshot.empty || paymentSnapshot.docs[0].data().ownerUid !== identity.uid) {
+    const paymentRef = await getPaymentDocumentRef(adminDb, paymentIntent.id);
+    const paymentSnapshot = await paymentRef.get();
+    if (!paymentSnapshot.exists || paymentSnapshot.data().ownerUid !== identity.uid) {
       return NextResponse.json({ success: false, error: 'Payment record not found' }, { status: 404 });
     }
 
-    const paymentRef = paymentSnapshot.docs[0].ref;
     const adRef = adminDb.collection(COLLECTION_NAME).doc();
     const now = new Date();
     const adData = {
@@ -104,15 +178,15 @@ async function createPaidDisplayAd(body, identity) {
       url: destination.toString(),
       desktopImage: body.desktopImage,
       mobileImage: body.mobileImage,
-      adType: typeof body.adType === 'string' ? body.adType.slice(0, 40) : 'banner',
+      adType,
       dimensions: { width, height },
       contactEmail: identity.decodedToken.email,
       company: typeof body.company === 'string' ? body.company.slice(0, 120) : '',
       publisherId: identity.uid,
       publisherEmail: identity.decodedToken.email,
       duration: durationDays,
-      startDate: now.toISOString(),
-      endDate: new Date(now.getTime() + durationDays * 86400000).toISOString(),
+      startDate: null,
+      endDate: null,
       status: 'pending',
       approved: false,
       paymentIntentId: paymentIntent.id,
@@ -129,45 +203,29 @@ async function createPaidDisplayAd(body, identity) {
       updatedAt: now.toISOString(),
     };
 
-    await adminDb.runTransaction(async (transaction) => {
+    const result = await adminDb.runTransaction(async (transaction) => {
       const currentPayment = await transaction.get(paymentRef);
-      if (currentPayment.data()?.adCreated) throw new Error('An ad was already created for this payment');
+      if (currentPayment.data()?.adCreated) {
+        const existingAdId = currentPayment.data()?.adId;
+        if (typeof existingAdId !== 'string' || !existingAdId) {
+          throw new Error('The existing ad record is missing its payment reference');
+        }
+        return { adId: existingAdId, created: false };
+      }
       transaction.create(adRef, adData);
       transaction.update(paymentRef, {
         adCreated: true,
         adId: adRef.id,
         adCreatedAt: now.toISOString(),
       });
+      return { adId: adRef.id, created: true };
     });
 
-    return NextResponse.json({ success: true, message: 'Ad submitted for review', id: adRef.id });
-}
-
-// Helper function to validate base64 image
-function validateBase64Image(base64String) {
-  if (!base64String) return false;
-  
-  const match = base64String.match(/^data:image\/(jpeg|jpg|png|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
-  if (!match) return false;
-  try {
-    const bytes = Buffer.from(match[2], 'base64');
-    if (bytes.length > 300 * 1024) return false;
-    switch (match[1]) {
-      case 'jpeg':
-      case 'jpg':
-        return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-      case 'png':
-        return bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-      case 'gif':
-        return /^GIF8[79]a$/.test(bytes.toString('ascii', 0, 6));
-      case 'webp':
-        return bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
-      default:
-        return false;
-    }
-  } catch {
-    return false;
-  }
+    return NextResponse.json({
+      success: true,
+      message: result.created ? 'Ad submitted for review' : 'Ad already submitted for review',
+      id: result.adId,
+    });
 }
 
 // Helper function to get image info
@@ -257,8 +315,9 @@ export async function GET(request) {
     
     const allAds = [];
     const adsWithIssues = [];
+    const imageValidityById = new Map();
     
-    allDocsSnapshot.forEach((docSnapshot) => {
+    for (const docSnapshot of allDocsSnapshot.docs) {
       const data = docSnapshot.data();
       
       // Convert Firestore timestamps to ISO strings for JSON serialization
@@ -292,12 +351,17 @@ export async function GET(request) {
         issues.push(`Missing adType, inferred: ${ad.adType}`);
       }
       
-      // Validate images
-      if (ad.desktopImage && !validateBase64Image(ad.desktopImage)) {
+      const [validDesktopImage, validMobileImage] = await Promise.all([
+        ad.desktopImage ? validateBase64Image(ad.desktopImage) : Promise.resolve(false),
+        ad.mobileImage ? validateBase64Image(ad.mobileImage) : Promise.resolve(false),
+      ]);
+      imageValidityById.set(ad.id, { validDesktopImage, validMobileImage });
+
+      if (ad.desktopImage && !validDesktopImage) {
         issues.push('Invalid desktopImage format');
       }
       
-      if (ad.mobileImage && !validateBase64Image(ad.mobileImage)) {
+      if (ad.mobileImage && !validMobileImage) {
         issues.push('Invalid mobileImage format');
       }
       
@@ -311,7 +375,7 @@ export async function GET(request) {
       }
       
       allAds.push(ad);
-    });
+    }
 
     // Filter ads
     let filteredAds = allAds;
@@ -323,10 +387,15 @@ export async function GET(request) {
     // Filter by status
     if (!includeInactive) {
       const beforeCount = filteredAds.length;
+      const now = Date.now();
       filteredAds = filteredAds.filter(ad => {
         const isActive = ad.status === status;
         const isApproved = ad.approved === true || ad.approved === 'true';
-        const hasValidImage = ad.desktopImage && validateBase64Image(ad.desktopImage);
+        const imageValidity = imageValidityById.get(ad.id);
+        const hasValidImage = ad.desktopImage &&
+          imageValidity?.validDesktopImage &&
+          (!ad.mobileImage || imageValidity.validMobileImage);
+        const withinDisplayWindow = isWithinDisplayWindow(ad, now);
         
         if (debugMode && !isActive) {
           console.log(`❌ Ad ${ad.id} filtered out - status: ${ad.status} (needed: ${status})`);
@@ -337,8 +406,11 @@ export async function GET(request) {
         if (debugMode && !hasValidImage) {
           console.log(`❌ Ad ${ad.id} filtered out - invalid image`);
         }
+        if (debugMode && !withinDisplayWindow) {
+          console.log(`❌ Ad ${ad.id} filtered out - outside display dates`);
+        }
         
-        return isActive && isApproved && hasValidImage;
+        return isActive && isApproved && hasValidImage && withinDisplayWindow;
       });
       console.log(`🔍 Status filter: ${beforeCount} → ${filteredAds.length} ads`);
     }
@@ -435,12 +507,14 @@ export async function POST(request) {
     const identity = await authenticateRequest(request);
     if (identity.response) return identity.response;
 
-    const body = await request.json();
+    const parsedRequest = await readJsonBody(request, MAX_AD_REQUEST_BYTES);
+    if (parsedRequest.response) return parsedRequest.response;
+    const body = parsedRequest.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return NextResponse.json({ success: false, error: 'Invalid ad data' }, { status: 400 });
     }
     if (!isConfiguredAdmin(identity.uid)) {
-      return createPaidDisplayAd(body, identity);
+      return await createPaidDisplayAd(body, identity);
     }
     
     console.log('📦 Received ad data:', {
@@ -510,11 +584,11 @@ export async function POST(request) {
     }
     
     // Validate images
-    if (desktopImage && !validateBase64Image(desktopImage)) {
+    if (desktopImage && !(await validateBase64Image(desktopImage))) {
       errors.push('Invalid desktop image format - must be a valid base64 data URL');
     }
     
-    if (mobileImage && !validateBase64Image(mobileImage)) {
+    if (mobileImage && !(await validateBase64Image(mobileImage))) {
       errors.push('Invalid mobile image format - must be a valid base64 data URL');
     }
 
@@ -546,11 +620,10 @@ export async function POST(request) {
     }
 
     // Validate adType
-    const validAdTypes = ['mobile', 'banner', 'sidebar_rectangle', 'sidebar_skyscraper', 'sidebar_rectangle2'];
-    if (!validAdTypes.includes(finalAdType)) {
+    if (!VALID_AD_TYPES.includes(finalAdType)) {
       return NextResponse.json({
         success: false,
-        error: `Invalid adType: ${finalAdType}. Valid types: ${validAdTypes.join(', ')}`
+        error: `Invalid adType: ${finalAdType}. Valid types: ${VALID_AD_TYPES.join(', ')}`
       }, { status: 400 });
     }
 
@@ -711,10 +784,43 @@ export async function PUT(request) {
     // Remove undefined fields from updates
     const cleanedUpdates = removeUndefinedFields(updates);
 
-    const adRef = doc(db, COLLECTION_NAME, id);
-    await updateDoc(adRef, {
-      ...cleanedUpdates,
-      updatedAt: serverTimestamp()
+    const adminDb = getFirestoreDb();
+    const adRef = adminDb.collection(COLLECTION_NAME).doc(id);
+    const approvalTime = new Date();
+    await adminDb.runTransaction(async (transaction) => {
+      const adSnapshot = await transaction.get(adRef);
+      if (!adSnapshot.exists) {
+        const error = new Error('Ad not found');
+        error.code = 'not-found';
+        throw error;
+      }
+
+      const currentAd = adSnapshot.data();
+      const nextStatus = cleanedUpdates?.status ?? currentAd.status;
+      const nextApproved = cleanedUpdates?.approved ?? currentAd.approved;
+      const updatesToApply = {
+        ...cleanedUpdates,
+        updatedAt: approvalTime.toISOString(),
+      };
+
+      if (
+        currentAd.paymentIntentId &&
+        nextStatus === 'active' &&
+        (nextApproved === true || nextApproved === 'true') &&
+        !currentAd.startDate &&
+        !currentAd.endDate
+      ) {
+        const durationDays = Number(currentAd.duration);
+        if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 365) {
+          throw new Error('Paid ad duration is invalid');
+        }
+        updatesToApply.startDate = approvalTime.toISOString();
+        updatesToApply.endDate = new Date(
+          approvalTime.getTime() + durationDays * 86400000
+        ).toISOString();
+      }
+
+      transaction.update(adRef, updatesToApply);
     });
 
     console.log('✅ Ad updated successfully:', id);

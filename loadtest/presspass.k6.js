@@ -8,6 +8,7 @@ if (!/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(BASE_URL)) {
 }
 
 export const options = {
+  maxRedirects: 0,
   stages: [
     { duration: '5s', target: 1 },
     { duration: '10s', target: 3 },

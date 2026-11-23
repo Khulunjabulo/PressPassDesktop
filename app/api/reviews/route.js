@@ -31,6 +31,7 @@ export async function GET(request) {
           rating: testimonial.rating,
           reviewText: testimonial.reviewText,
           createdAt: testimonial.createdAt,
+          updatedAt: testimonial.updatedAt,
         };
       });
       reviews.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -84,6 +85,7 @@ export async function GET(request) {
         rating: review.rating,
         reviewText: review.reviewText,
         createdAt: review.createdAt,
+        updatedAt: review.updatedAt,
       };
     });
     reviews.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());

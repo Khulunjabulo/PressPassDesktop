@@ -3,6 +3,7 @@ import { getFirestoreDb } from '@/lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
 import { authenticateRequest } from '@/lib/serverAuth';
 import Stripe from 'stripe';
+import { getPaymentDocumentRef } from '@/lib/paymentRecords';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -49,11 +50,9 @@ export async function POST(request) {
       return NextResponse.json({ success: false, error: 'Payment could not be verified for this ad' }, { status: 400 });
     }
 
-    const paymentSnapshot = await db.collection('payments')
-      .where('paymentIntentId', '==', paymentIntentId)
-      .limit(1)
-      .get();
-    if (paymentSnapshot.empty || paymentSnapshot.docs[0].data().ownerUid !== identity.uid) {
+    const paymentRef = await getPaymentDocumentRef(db, paymentIntentId);
+    const paymentSnapshot = await paymentRef.get();
+    if (!paymentSnapshot.exists || paymentSnapshot.data().ownerUid !== identity.uid) {
       return NextResponse.json({ success: false, error: 'Payment record not found' }, { status: 404 });
     }
 
@@ -73,6 +72,12 @@ export async function POST(request) {
       const currentData = currentPending.data();
       if (currentData.ownerUid !== identity.uid || currentData.paymentIntentId !== paymentIntentId) {
         throw new Error('Pending ad upload ownership changed before activation');
+      }
+      if (
+        Math.round(Number(currentData.paymentAmount) * 100) !== paymentIntent.amount ||
+        String(currentData.paymentCurrency || '').toLowerCase() !== paymentIntent.currency
+      ) {
+        throw new Error('Pending ad payment details changed before activation');
       }
       if (currentActive.exists &&
           (currentActive.data().ownerUid !== identity.uid ||
@@ -94,7 +99,7 @@ export async function POST(request) {
         activatedAt: Timestamp.now(),
       });
       transaction.delete(pendingRef);
-      transaction.update(paymentSnapshot.docs[0].ref, {
+      transaction.update(paymentRef, {
         status: 'successful',
         stripeStatus: paymentIntent.status,
         adUploadId: uploadId,
