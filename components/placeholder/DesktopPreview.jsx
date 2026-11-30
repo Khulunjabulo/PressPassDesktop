@@ -24,7 +24,7 @@ export default function DesktopPreview({ adType, adImage, adUrl }) {
             <img
               src={image}
               alt="Your ad"
-              className="w-full h-full object-cover"
+              className="w-full h-full object-contain bg-white"
             />
           ) : (
             <div className="w-full h-full bg-gray-300 flex items-center justify-center">

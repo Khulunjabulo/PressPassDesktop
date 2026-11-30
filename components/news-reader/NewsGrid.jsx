@@ -11,6 +11,7 @@ import TermsAndConditionsModal from '@/components/placeholder/TermsAndConditions
 import DesktopPreview from '@/components/placeholder/DesktopPreview';
 import MobilePreview from '@/components/placeholder/MobilePreview';
 import { getAuthorizationHeaders } from '@/lib/clientAuth';
+import { isAdultAdUrl, normalizeAdDestinationUrl } from '@/lib/adUrlPolicy';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -34,16 +35,29 @@ function stripHtml(html) {
   return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+const AD_IMAGE_DIMENSIONS = {
+  banner: { desktop: '728 × 90', mobile: '320 × 50' },
+  mobile: { desktop: '320 × 50', mobile: '320 × 50' },
+  sidebar_rectangle: { desktop: '300 × 250', mobile: '300 × 250' },
+  sidebar_skyscraper: { desktop: '300 × 600', mobile: '300 × 600' },
+  sidebar_rectangle2: { desktop: '300 × 250', mobile: '300 × 250' },
+};
+const MOBILE_FEED_ADS = [
+  { adType: 'sidebar_rectangle', width: 300, height: 250 },
+  { adType: 'sidebar_skyscraper', width: 300, height: 600 },
+  { adType: 'sidebar_rectangle2', width: 300, height: 250 },
+];
+
 // ─── AdSlot ─────────────────────────────────────────────────────────────────
 
-function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBanner = false }) {
+function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBanner = false, isMobilePlacement = false }) {
   const [ads, setAds]               = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [loading, setLoading]       = useState(true);
   const [isMobile, setIsMobile]     = useState(false);
 
   useEffect(() => {
-    const check = () => setIsMobile(window.innerWidth < 768);
+    const check = () => setIsMobile(window.innerWidth < 1024);
     check();
     window.addEventListener('resize', check);
     return () => window.removeEventListener('resize', check);
@@ -71,6 +85,7 @@ function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBan
   }, [ads.length]);
 
   const responsiveClass = (() => {
+    if (isMobilePlacement) return 'block lg:hidden';
     if (isBanner) return '';
     if (adType.includes('sidebar') || adType.includes('rectangle') || adType.includes('skyscraper')) return 'hidden lg:block';
     if (adType === 'mobile') return 'block lg:hidden';
@@ -78,9 +93,16 @@ function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBan
   })();
 
   const containerStyle = isBanner
-    ? { width: '100%', height: '90px' }
+    ? {
+        width: '100%',
+        maxWidth: isMobile ? '320px' : '728px',
+        height: isMobile ? '50px' : '90px',
+        margin: '0 auto',
+      }
+    : isMobilePlacement
+    ? { width: '100%', maxWidth: `${width}px`, height: `${height}px`, margin: '0 auto' }
     : adType === 'mobile'
-    ? { width: '100%', height: '250px', maxWidth: '320px', margin: '0 auto' }
+    ? { width: '100%', height: '50px', maxWidth: '320px', margin: '0 auto' }
     : { width, height };
 
   if (loading) {
@@ -92,8 +114,9 @@ function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBan
   }
 
   const ad = ads[currentIndex];
+  const imgSrc = isMobile ? ad?.mobileImage : ad?.desktopImage;
 
-  if (!ad || currentIndex >= ads.length) {
+  if (!ad || currentIndex >= ads.length || !imgSrc?.startsWith('data:image/')) {
     return (
       <div
         className={`bg-gradient-to-r from-[#329ae1] to-[#1e7bc0] rounded-2xl shadow-lg shadow-[#329ae1]/10 cursor-pointer hover:shadow-xl hover:shadow-[#329ae1]/20 transition-all duration-300 ${className} ${responsiveClass}`}
@@ -112,8 +135,6 @@ function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBan
     );
   }
 
-  const imgSrc = isMobile && ad.mobileImage?.startsWith('data:image/') ? ad.mobileImage : ad.desktopImage;
-
   return (
     <div className={`${className} ${responsiveClass}`}>
       <div
@@ -121,7 +142,7 @@ function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBan
         style={{ ...containerStyle }}
         onClick={() => ad.url && window.open(ad.url, '_blank')}
       >
-        <img src={imgSrc} alt={ad.title} className="w-full h-full object-cover" />
+        <img src={imgSrc} alt={ad.title} className="w-full h-full object-contain bg-white" />
         <span className="absolute top-2.5 left-2.5 bg-black/60 backdrop-blur-sm text-white px-2 py-0.5 rounded-lg text-[10px] font-medium tracking-wider uppercase">Ad</span>
       </div>
     </div>
@@ -143,10 +164,14 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
   if (!isOpen) return null;
 
   const isBannerAd = adType === 'banner';
+  const imageDimensions = AD_IMAGE_DIMENSIONS[adType] || {
+    desktop: `${dimensions.width} × ${dimensions.height}`,
+    mobile: `${dimensions.width} × ${dimensions.height}`,
+  };
 
   const handleFileUpload = (file, type) => {
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { setErrors(p => ({ ...p, [`${type}Image`]: 'Max 5 MB' })); return; }
+    if (file.size > 300 * 1024) { setErrors(p => ({ ...p, [`${type}Image`]: 'Max 300 KB' })); return; }
     if (!file.type.startsWith('image/')) { setErrors(p => ({ ...p, [`${type}Image`]: 'Must be an image' })); return; }
     setUploadProgress(p => ({ ...p, [type]: 10 }));
     const reader = new FileReader();
@@ -174,8 +199,10 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
   const validateStep1 = () => {
     const e = {};
     if (!formData.title.trim())   e.title = 'Required';
-    if (!formData.url.trim())     e.url   = 'Required';
-    if (formData.url && !/^https?:\/\/.+/.test(formData.url)) e.url = 'Must start with http:// or https://';
+    const destination = normalizeAdDestinationUrl(formData.url);
+    if (!formData.url.trim()) e.url = 'Required';
+    else if (!destination) e.url = 'Enter a valid website address, such as presspass.africa';
+    else if (isAdultAdUrl(destination)) e.url = 'Adult websites are not allowed';
     if (!formData.desktopImage)   e.desktopImage = 'Required';
     if (!formData.mobileImage)    e.mobileImage  = 'Required';
     if (!termsAccepted)           e.terms = 'You must accept the terms';
@@ -194,10 +221,19 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
 
   const handleSubmit = async () => {
     if (!validateStep3()) return;
+    const destination = normalizeAdDestinationUrl(formData.url);
+    if (!destination || isAdultAdUrl(destination)) {
+      setErrors((previous) => ({
+        ...previous,
+        url: isAdultAdUrl(destination) ? 'Adult websites are not allowed' : 'Enter a valid website address',
+      }));
+      setStep(1);
+      return;
+    }
     setLoading(true);
     try {
       const pricing = calculatePrice();
-      const adData  = { ...formData, adType, dimensions, duration: pricing.days, startDate: new Date().toISOString(), endDate: new Date(Date.now() + pricing.days * 86400000).toISOString(), status: 'pending_payment', approved: false, createdAt: new Date().toISOString() };
+      const adData  = { ...formData, url: destination.toString(), adType, dimensions, duration: pricing.days, startDate: new Date().toISOString(), endDate: new Date(Date.now() + pricing.days * 86400000).toISOString(), status: 'pending_payment', approved: false, createdAt: new Date().toISOString() };
       sessionStorage.setItem('pendingAdData', JSON.stringify(adData));
       const meta = {
         type: 'ad_space',
@@ -235,12 +271,15 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
                 <div key={field}>
                   <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">{label} *</label>
                   <input type={type} value={formData[field]} onChange={(e) => setFormData(p => ({ ...p, [field]: e.target.value }))} placeholder={ph} className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#329ae1]/20 focus:border-[#329ae1] transition-all duration-200 text-sm" />
+                  {field === 'url' && <p className="text-xs text-gray-500 mt-1">You can enter a domain without https://; we’ll add it for you.</p>}
                   {errors[field] && <p className="text-red-500 text-xs mt-1.5">{errors[field]}</p>}
                 </div>
               ))}
               {[['desktop','Desktop Image'],['mobile','Mobile Image']].map(([type, label]) => (
                 <div key={type}>
-                  <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">{label} *</label>
+                  <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+                    {label} ({imageDimensions[type]} px) *
+                  </label>
                   <input type="file" accept="image/*" onChange={(e) => handleFileUpload(e.target.files[0], type)} className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-[#329ae1]/10 file:text-[#329ae1] file:font-medium file:text-sm hover:file:bg-[#329ae1]/20 transition-colors" />
                   {uploadProgress[type] > 0 && uploadProgress[type] < 100 && (
                     <div className="mt-2 bg-gray-100 rounded-full h-2 overflow-hidden">
@@ -430,7 +469,7 @@ function useCarousel(total, perSlide, autoPlayMs = 0) {
 
 const PUBLISHERS_PER_SLIDE = 10;
 
-function PublisherCarousel({ sources, onSourceClick, onReadMoreClick }) {
+function PublisherCarousel({ sources, onSourceClick, onReadMoreClick, onAdvertiseClick }) {
   const { page, animDir, visible, totalPages, navigate } = useCarousel(sources.length, PUBLISHERS_PER_SLIDE);
   const slice = sources.slice(page * PUBLISHERS_PER_SLIDE, (page + 1) * PUBLISHERS_PER_SLIDE);
 
@@ -466,16 +505,29 @@ function PublisherCarousel({ sources, onSourceClick, onReadMoreClick }) {
 
       <div style={{ transition: visible ? 'opacity 0.22s ease, transform 0.22s ease' : 'none', opacity: visible ? 1 : 0, transform: visible ? 'translateX(0)' : animDir === 'right' ? 'translateX(-12px)' : 'translateX(12px)' }}
         className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {slice.map((source, idx) => (
-          <Fragment key={source.id}>
-            <PublisherCard source={source} onSourceClick={onSourceClick} onReadMoreClick={onReadMoreClick} />
-            {((idx + 1) % 5 === 0) && (
-              <div className="sm:col-span-2 lg:hidden">
-                <AdSlot adType="mobile" width={320} height={50} className="w-full" onAdvertiseClick={() => {}} />
-              </div>
-            )}
-          </Fragment>
-        ))}
+        {slice.map((source, idx) => {
+          const adPosition = (idx + 1) % 3 === 0 ? MOBILE_FEED_ADS[Math.floor(idx / 3)] : null;
+          return (
+            <Fragment key={source.id}>
+              <PublisherCard source={source} onSourceClick={onSourceClick} onReadMoreClick={onReadMoreClick} />
+              {adPosition && (
+                <div className="sm:col-span-2 lg:hidden">
+                  <AdSlot
+                    adType={adPosition.adType}
+                    width={adPosition.width}
+                    height={adPosition.height}
+                    className="w-full"
+                    isMobilePlacement
+                    onAdvertiseClick={() => onAdvertiseClick?.(adPosition.adType, {
+                      width: adPosition.width,
+                      height: adPosition.height,
+                    })}
+                  />
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
       </div>
     </div>
   );
@@ -715,6 +767,7 @@ export default function NewsGrid({ articles }) {
                 sources={newsources.filter(s => s.hasArticles)}
                 onSourceClick={handleSourceClick}
                 onReadMoreClick={handleReadMoreClick}
+                onAdvertiseClick={handleAdvertiseClick}
               />
             )}
 

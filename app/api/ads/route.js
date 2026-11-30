@@ -18,6 +18,7 @@ import {
 import { getFirestoreDb } from '@/lib/firebase-admin';
 import { getPaymentDocumentRef } from '@/lib/paymentRecords';
 import { MAX_AD_IMAGE_BYTES, parseBase64Image, validateBase64Image, validateImage } from '@/lib/adImages';
+import { isAdultAdUrl, normalizeAdDestinationUrl } from '@/lib/adUrlPolicy';
 
 const COLLECTION_NAME = 'advertisements';
 const VALID_AD_TYPES = ['mobile', 'banner', 'sidebar_rectangle', 'sidebar_skyscraper', 'sidebar_rectangle2'];
@@ -128,14 +129,12 @@ async function createPaidDisplayAd(body, identity) {
       return NextResponse.json({ success: false, error: 'Invalid ad image content or dimensions' }, { status: 400 });
     }
 
-    let destination;
-    try {
-      destination = new URL(body.url);
-    } catch {
+    const destination = normalizeAdDestinationUrl(body.url);
+    if (!destination) {
       return NextResponse.json({ success: false, error: 'Invalid destination URL' }, { status: 400 });
     }
-    if (!['http:', 'https:'].includes(destination.protocol)) {
-      return NextResponse.json({ success: false, error: 'Invalid destination URL' }, { status: 400 });
+    if (isAdultAdUrl(destination)) {
+      return NextResponse.json({ success: false, error: 'Adult websites are not allowed for ads' }, { status: 400 });
     }
 
     const width = Number(body.dimensions?.width);
@@ -554,6 +553,7 @@ export async function POST(request) {
       currency,
       paymentInfo
     } = body;
+    const destination = normalizeAdDestinationUrl(url);
 
     // Enhanced validation
     const errors = [];
@@ -574,18 +574,8 @@ export async function POST(request) {
       errors.push('Payment amount is required and must be greater than 0');
     }
     
-    if (url && !url.startsWith('http')) {
-      errors.push('URL must start with http:// or https://');
-    }
-    
-    // Validate URL format
-    if (url) {
-      try {
-        new URL(url);
-      } catch {
-        errors.push('Invalid URL format');
-      }
-    }
+    if (!destination) errors.push('Enter a valid website address');
+    else if (isAdultAdUrl(destination)) errors.push('Adult websites are not allowed for ads');
     
     // Validate images
     if (desktopImage && !(await validateBase64Image(desktopImage))) {
@@ -643,7 +633,7 @@ export async function POST(request) {
     // 🔧 BUILD AD DATA - Only include defined fields
     const adData = {
       title: title.trim(),
-      url: url.trim(),
+      url: destination.toString(),
       desktopImage,
       mobileImage: mobileImage || desktopImage,
       adType: finalAdType,

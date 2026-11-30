@@ -2,16 +2,18 @@
 import React from 'react';
 import PublisherPlaceholder from './PublisherPlaceholder';
 
+const MOBILE_FEED_ADS = [
+  { adType: 'sidebar_rectangle', width: 300, height: 250 },
+  { adType: 'sidebar_skyscraper', width: 300, height: 600 },
+  { adType: 'sidebar_rectangle2', width: 300, height: 250 },
+];
+
 export default function MobilePreview({ adType, adImage, adUrl }) {
   const isBanner = adType === 'banner';
   const isMobile = adType === 'mobile';
 
-  console.log('MobilePreview - adType:', adType, 'adImage:', adImage ? 'exists' : 'missing', 'isBanner:', isBanner, 'isMobile:', isMobile);
-
   // Ad preview component - shows user's uploaded ad
   const AdPreview = ({ type, image, url, width, height, className = '' }) => {
-    console.log('MobilePreview AdPreview rendering:', { type, hasImage: !!image, width, height });
-    
     return (
       <div className={`relative ${className}`}>
         <div 
@@ -23,7 +25,7 @@ export default function MobilePreview({ adType, adImage, adUrl }) {
             <img
               src={image}
               alt="Your ad"
-              className="w-full h-full object-cover"
+              className="w-full h-full object-contain bg-white"
             />
           ) : (
             <div className="w-full h-full bg-gray-300 flex items-center justify-center">
@@ -86,43 +88,37 @@ export default function MobilePreview({ adType, adImage, adUrl }) {
               
               {/* Publisher Cards - Mobile Layout */}
               <div className="space-y-3">
-                {[1, 2, 3, 4, 5].map((i) => (
-                  <div key={i}>
-                    <PublisherPlaceholder index={i} />
-                    
-                    {/* Mobile ads between cards (every 3rd card) */}
-                    {i % 3 === 0 && (
-                      <div className="my-3">
-                        {isMobile ? (
-                          <AdPreview 
-                            type="mobile"
-                            image={adImage}
-                            url={adUrl}
-                            width="100%"
-                            height="100px"
-                          />
-                        ) : (
-                          <PlaceholderAd width="100%" height="100px" label="Mobile Ad (320×100)" />
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-                
-                {/* Additional mobile ad at bottom */}
-                <div className="my-3">
-                  {isMobile ? (
-                    <AdPreview 
-                      type="mobile"
-                      image={adImage}
-                      url={adUrl}
-                      width="100%"
-                      height="100px"
-                    />
-                  ) : (
-                    <PlaceholderAd width="100%" height="100px" label="Mobile Ad (320×100)" />
-                  )}
-                </div>
+                {Array.from({ length: 9 }, (_, index) => index + 1).map((i) => {
+                  const positionIndex = i % 3 === 0 ? i / 3 - 1 : null;
+                  const position = positionIndex === null ? null : MOBILE_FEED_ADS[positionIndex];
+                  const isSelectedAd = position &&
+                    (adType === position.adType || (isMobile && positionIndex === 0));
+
+                  return (
+                    <div key={i}>
+                      <PublisherPlaceholder index={i} />
+                      {position && (
+                        <div className="my-3">
+                          {isSelectedAd ? (
+                            <AdPreview
+                              type={position.adType}
+                              image={adImage}
+                              url={adUrl}
+                              width="100%"
+                              height={`${position.height}px`}
+                            />
+                          ) : (
+                            <PlaceholderAd
+                              width="100%"
+                              height={`${position.height}px`}
+                              label={`${position.width}×${position.height} mobile ad`}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
           </div>
