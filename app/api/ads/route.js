@@ -173,6 +173,7 @@ async function createPaidDisplayAd(body, identity) {
 
     const adRef = adminDb.collection(COLLECTION_NAME).doc();
     const now = new Date();
+    const endDate = new Date(now.getTime() + durationDays * 86400000);
     const adData = {
       title: body.title.trim(),
       url: destination.toString(),
@@ -185,10 +186,11 @@ async function createPaidDisplayAd(body, identity) {
       publisherId: identity.uid,
       publisherEmail: identity.decodedToken.email,
       duration: durationDays,
-      startDate: null,
-      endDate: null,
-      status: 'pending',
+      startDate: now.toISOString(),
+      endDate: endDate.toISOString(),
+      status: 'active',
       approved: false,
+      paymentVerified: true,
       paymentIntentId: paymentIntent.id,
       amount: expectedAmount / 100,
       currency: 'ZAR',
@@ -223,7 +225,7 @@ async function createPaidDisplayAd(body, identity) {
 
     return NextResponse.json({
       success: true,
-      message: result.created ? 'Ad submitted for review' : 'Ad already submitted for review',
+      message: result.created ? 'Ad published successfully after payment' : 'Ad already active',
       id: result.adId,
     });
 }
@@ -391,6 +393,7 @@ export async function GET(request) {
       filteredAds = filteredAds.filter(ad => {
         const isActive = ad.status === status;
         const isApproved = ad.approved === true || ad.approved === 'true';
+        const isPaidAndVerified = ad.paymentVerified === true;
         const imageValidity = imageValidityById.get(ad.id);
         const hasValidImage = ad.desktopImage &&
           imageValidity?.validDesktopImage &&
@@ -400,7 +403,7 @@ export async function GET(request) {
         if (debugMode && !isActive) {
           console.log(`❌ Ad ${ad.id} filtered out - status: ${ad.status} (needed: ${status})`);
         }
-        if (debugMode && !isApproved) {
+        if (debugMode && !isApproved && !isPaidAndVerified) {
           console.log(`❌ Ad ${ad.id} filtered out - approved: ${ad.approved} (needed: true)`);
         }
         if (debugMode && !hasValidImage) {
@@ -410,7 +413,7 @@ export async function GET(request) {
           console.log(`❌ Ad ${ad.id} filtered out - outside display dates`);
         }
         
-        return isActive && isApproved && hasValidImage && withinDisplayWindow;
+        return isActive && (isApproved || isPaidAndVerified) && hasValidImage && withinDisplayWindow;
       });
       console.log(`🔍 Status filter: ${beforeCount} → ${filteredAds.length} ads`);
     }
@@ -475,6 +478,7 @@ export async function GET(request) {
       company: ad.company || '',
       status: ad.status,
       approved: ad.approved === true || ad.approved === 'true',
+      paymentVerified: ad.paymentVerified === true,
     }));
 
     return NextResponse.json({

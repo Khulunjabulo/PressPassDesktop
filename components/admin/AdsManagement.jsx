@@ -111,8 +111,15 @@ export default function AdsManagement() {
     }
   };
 
-  const getStatusBadge = (status, approved) => {
-    if (status === 'active' && approved) {
+  const getStatusBadge = (status, approved, paymentVerified) => {
+    if (status === 'active' && paymentVerified) {
+      return (
+        <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">
+          <CheckCircle className="w-3 h-3 mr-1" />
+          Paid · Active
+        </span>
+      );
+    } else if (status === 'active' && approved) {
       return (
         <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">
           <CheckCircle className="w-3 h-3 mr-1" />
@@ -217,7 +224,7 @@ export default function AdsManagement() {
               <div className="flex-1">
                 <div className="flex items-center gap-3 mb-2">
                   <h3 className="text-lg font-semibold text-gray-900">{ad.title}</h3>
-                  {getStatusBadge(ad.status, ad.approved)}
+                  {getStatusBadge(ad.status, ad.approved, ad.paymentVerified)}
                 </div>
                 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm text-gray-600 mb-3">

@@ -258,7 +258,9 @@ function ManageAdsContent() {
   };
 
   const getAdStatus = (ad) => {
-    if (ad.status === 'active' && ad.approved) {
+    if (ad.status === 'active' && ad.paymentVerified) {
+      return { text: 'Paid · Active', color: 'text-green-600 bg-green-100', icon: CheckCircle };
+    } else if (ad.status === 'active' && ad.approved) {
       return { text: 'Active', color: 'text-green-600 bg-green-100', icon: CheckCircle };
     } else if (ad.status === 'pending') {
       return { text: 'Pending', color: 'text-yellow-600 bg-yellow-100', icon: Clock };
@@ -419,7 +421,7 @@ function ManageAdsContent() {
               <div>
                 <p className="text-sm text-gray-600 mb-1">Active Ads</p>
                 <p className="text-2xl font-bold text-green-600">
-                  {ads.filter(ad => ad.status === 'active' && ad.approved).length}
+                  {ads.filter(ad => ad.status === 'active' && (ad.approved || ad.paymentVerified)).length}
                 </p>
               </div>
               <CheckCircle className="w-8 h-8 text-green-600" />
