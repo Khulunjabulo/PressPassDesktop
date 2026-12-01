@@ -19,6 +19,7 @@ import { getFirestoreDb } from '@/lib/firebase-admin';
 import { getPaymentDocumentRef } from '@/lib/paymentRecords';
 import { MAX_AD_IMAGE_BYTES, parseBase64Image, validateBase64Image, validateImage } from '@/lib/adImages';
 import { isAdultAdUrl, normalizeAdDestinationUrl } from '@/lib/adUrlPolicy';
+import { calculateDisplayAdPricing } from '@/lib/displayAdSchedule';
 
 const COLLECTION_NAME = 'advertisements';
 const VALID_AD_TYPES = ['mobile', 'banner', 'sidebar_rectangle', 'sidebar_skyscraper', 'sidebar_rectangle2'];
@@ -144,21 +145,45 @@ async function createPaidDisplayAd(body, identity) {
     }
 
     const paymentIntent = await getStripe().paymentIntents.retrieve(body.paymentIntentId);
-    const durationDays = Number(paymentIntent.metadata?.durationDays);
     if (
       paymentIntent.status !== 'succeeded' ||
       paymentIntent.metadata?.type !== 'ad_space' ||
       paymentIntent.metadata?.product !== 'display_ad' ||
       paymentIntent.metadata?.ownerUid !== identity.uid ||
-      !Number.isInteger(durationDays) || durationDays < 1 || durationDays > 365 ||
       paymentIntent.currency !== 'zar'
     ) {
       return NextResponse.json({ success: false, error: 'Payment could not be verified' }, { status: 400 });
     }
 
-    const subtotal = durationDays * 50;
-    const discountRate = durationDays >= 30 ? 0.2 : durationDays >= 14 ? 0.15 : durationDays >= 7 ? 0.1 : 0;
-    const expectedAmount = Math.round((subtotal * (1 - discountRate) + Number.EPSILON) * 100);
+    const durationUnit = paymentIntent.metadata.durationUnit;
+    const durationQuantity = Number(paymentIntent.metadata.durationQuantity);
+    let pricing;
+    if (durationUnit === 'hour' || durationUnit === 'day') {
+      const validQuantity = Number.isInteger(durationQuantity) &&
+        (durationUnit === 'hour'
+          ? durationQuantity >= 1 && durationQuantity <= 24
+          : durationQuantity >= 1 && durationQuantity <= 7);
+      if (!validQuantity) {
+        return NextResponse.json({ success: false, error: 'Paid ad duration is invalid' }, { status: 400 });
+      }
+      pricing = calculateDisplayAdPricing(durationUnit, durationQuantity);
+    } else {
+      if (durationUnit !== undefined) {
+        return NextResponse.json({ success: false, error: 'Paid ad duration unit is invalid' }, { status: 400 });
+      }
+      const durationDays = Number(paymentIntent.metadata.durationDays);
+      if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 365) {
+        return NextResponse.json({ success: false, error: 'Paid ad duration is invalid' }, { status: 400 });
+      }
+      const subtotal = durationDays * 50;
+      const discountRate = durationDays >= 30 ? 0.2 : durationDays >= 14 ? 0.15 : durationDays >= 7 ? 0.1 : 0;
+      pricing = {
+        durationDays,
+        total: Math.round((subtotal * (1 - discountRate) + Number.EPSILON) * 100) / 100,
+      };
+    }
+
+    const expectedAmount = Math.round(pricing.total * 100);
     if (paymentIntent.amount !== expectedAmount) {
       return NextResponse.json({ success: false, error: 'Payment amount does not match the order' }, { status: 409 });
     }
@@ -171,8 +196,8 @@ async function createPaidDisplayAd(body, identity) {
     }
 
     const adRef = adminDb.collection(COLLECTION_NAME).doc();
+    const slotRef = adminDb.collection('adSlotSchedules').doc(adType);
     const now = new Date();
-    const endDate = new Date(now.getTime() + durationDays * 86400000);
     const adData = {
       title: body.title.trim(),
       url: destination.toString(),
@@ -184,9 +209,17 @@ async function createPaidDisplayAd(body, identity) {
       company: typeof body.company === 'string' ? body.company.slice(0, 120) : '',
       publisherId: identity.uid,
       publisherEmail: identity.decodedToken.email,
-      duration: durationDays,
-      startDate: now.toISOString(),
-      endDate: endDate.toISOString(),
+      duration: pricing.durationDays,
+      ...(pricing.scheduleMode ? {
+        displaySchedule: {
+          mode: pricing.scheduleMode,
+          periodsPerDay: pricing.periodsPerDay,
+          totalAdDisplayMinutes: pricing.totalAdDisplayMinutes,
+          displaySecondsPerPeriod: pricing.displaySecondsPerPeriod,
+          turnSeconds: 10,
+          placeholderSeconds: 10,
+        },
+      } : {}),
       status: 'active',
       approved: false,
       paymentVerified: true,
@@ -205,27 +238,78 @@ async function createPaidDisplayAd(body, identity) {
     };
 
     const result = await adminDb.runTransaction(async (transaction) => {
-      const currentPayment = await transaction.get(paymentRef);
+      const [currentPayment, slotSnapshot] = await Promise.all([
+        transaction.get(paymentRef),
+        transaction.get(slotRef),
+      ]);
       if (currentPayment.data()?.adCreated) {
         const existingAdId = currentPayment.data()?.adId;
         if (typeof existingAdId !== 'string' || !existingAdId) {
           throw new Error('The existing ad record is missing its payment reference');
         }
-        return { adId: existingAdId, created: false };
+        const existingAd = await transaction.get(adminDb.collection(COLLECTION_NAME).doc(existingAdId));
+        if (!existingAd.exists) {
+          throw new Error('The existing ad record is missing its schedule');
+        }
+        const existingData = existingAd.data();
+        const startDate = parseAdDate(existingData.startDate);
+        const endDate = parseAdDate(existingData.endDate);
+        if (!startDate || !endDate) {
+          throw new Error('The existing ad record has an invalid schedule');
+        }
+        return {
+          adId: existingAdId,
+          created: false,
+          startDate: startDate.toISOString(),
+          endDate: endDate.toISOString(),
+        };
       }
-      transaction.create(adRef, adData);
+
+      const currentTime = Date.now();
+      const nextExclusiveTime = parseAdDate(slotSnapshot.data()?.nextAvailableAt)?.getTime() || 0;
+      let scheduledStart = new Date(Math.max(currentTime, nextExclusiveTime));
+      if (pricing.scheduleMode === 'exclusive') {
+        const existingAds = await transaction.get(
+          adminDb.collection(COLLECTION_NAME).where('adType', '==', adType)
+        );
+        for (const existingAd of existingAds.docs) {
+          const existingData = existingAd.data();
+          if (existingData.paymentVerified !== true || existingData.status !== 'active') continue;
+          const existingEnd = parseAdDate(existingData.endDate);
+          if (existingEnd && existingEnd.getTime() > scheduledStart.getTime()) {
+            scheduledStart = existingEnd;
+          }
+        }
+      }
+
+      const scheduledEnd = new Date(scheduledStart.getTime() + pricing.durationDays * 86400000);
+      transaction.create(adRef, {
+        ...adData,
+        startDate: scheduledStart.toISOString(),
+        endDate: scheduledEnd.toISOString(),
+      });
+      if (pricing.scheduleMode === 'exclusive') {
+        transaction.set(slotRef, { nextAvailableAt: scheduledEnd.toISOString() }, { merge: true });
+      }
       transaction.update(paymentRef, {
         adCreated: true,
         adId: adRef.id,
         adCreatedAt: now.toISOString(),
       });
-      return { adId: adRef.id, created: true };
+      return {
+        adId: adRef.id,
+        created: true,
+        startDate: scheduledStart.toISOString(),
+        endDate: scheduledEnd.toISOString(),
+      };
     });
 
     return NextResponse.json({
       success: true,
       message: result.created ? 'Ad published successfully after payment' : 'Ad already active',
       id: result.adId,
+      startDate: result.startDate || null,
+      endDate: result.endDate || null,
     });
 }
 
@@ -478,6 +562,9 @@ export async function GET(request) {
       status: ad.status,
       approved: ad.approved === true || ad.approved === 'true',
       paymentVerified: ad.paymentVerified === true,
+      startDate: parseAdDate(ad.startDate)?.toISOString() || null,
+      endDate: parseAdDate(ad.endDate)?.toISOString() || null,
+      displaySchedule: ad.displaySchedule || null,
     }));
 
     return NextResponse.json({

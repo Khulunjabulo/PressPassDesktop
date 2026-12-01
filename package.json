@@ -11,7 +11,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test tests/adPricing.test.js tests/adImages.test.js tests/adUrlPolicy.test.js tests/publisherApproval.test.js",
+    "test": "node --test tests/adPricing.test.js tests/adImages.test.js tests/adUrlPolicy.test.js tests/displayAdSchedule.test.js tests/publisherApproval.test.js",
     "test:k6": "k6 run loadtest/presspass.k6.js"
   },
   "dependencies": {

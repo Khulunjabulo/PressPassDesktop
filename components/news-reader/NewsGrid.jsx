@@ -12,6 +12,7 @@ import DesktopPreview from '@/components/placeholder/DesktopPreview';
 import MobilePreview from '@/components/placeholder/MobilePreview';
 import { getAuthorizationHeaders } from '@/lib/clientAuth';
 import { isAdultAdUrl, normalizeAdDestinationUrl } from '@/lib/adUrlPolicy';
+import { calculateDisplayAdPricing, selectDisplayAd } from '@/lib/displayAdSchedule';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -52,9 +53,9 @@ const MOBILE_FEED_ADS = [
 
 function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBanner = false, isMobilePlacement = false }) {
   const [ads, setAds]               = useState([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
   const [loading, setLoading]       = useState(true);
   const [isMobile, setIsMobile]     = useState(false);
+  const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 1024);
@@ -64,25 +65,34 @@ function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBan
   }, []);
 
   useEffect(() => {
-    (async () => {
+    let active = true;
+    const fetchAds = async () => {
       try {
         const res  = await fetch(`/api/ads?type=${adType}&status=active`);
         const data = await res.json();
-        if (data.success) {
-          setAds(data.ads.filter(
-            (ad) => ad.desktopImage?.startsWith('data:image/') && ad.status === 'active'
-          ));
-        }
-      } catch { /* silent */ }
-      setLoading(false);
-    })();
+        if (!res.ok || !data.success) throw new Error(data.error || `Ad request failed: ${res.status}`);
+        if (!active) return;
+        setAds(data.ads.filter(
+          (ad) => ad.desktopImage?.startsWith('data:image/') && ad.status === 'active'
+        ));
+      } catch (error) {
+        console.error(`Failed to load ${adType} ads:`, error);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    fetchAds();
+    const refreshId = setInterval(fetchAds, 60_000);
+    return () => {
+      active = false;
+      clearInterval(refreshId);
+    };
   }, [adType]);
 
   useEffect(() => {
-    if (ads.length < 2) return;
-    const id = setInterval(() => setCurrentIndex((p) => (p + 1) % (ads.length + 1)), 8000);
+    const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [ads.length]);
+  }, []);
 
   const responsiveClass = (() => {
     if (isMobilePlacement) return 'block lg:hidden';
@@ -113,10 +123,10 @@ function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBan
     );
   }
 
-  const ad = ads[currentIndex];
-  const imgSrc = isMobile ? ad?.mobileImage : ad?.desktopImage;
+  const ad = selectDisplayAd(ads, now);
+  const imgSrc = isMobile ? ad?.mobileImage || ad?.desktopImage : ad?.desktopImage;
 
-  if (!ad || currentIndex >= ads.length || !imgSrc?.startsWith('data:image/')) {
+  if (!ad || !imgSrc?.startsWith('data:image/')) {
     return (
       <div
         className={`bg-gradient-to-r from-[#329ae1] to-[#1e7bc0] rounded-2xl shadow-lg shadow-[#329ae1]/10 cursor-pointer hover:shadow-xl hover:shadow-[#329ae1]/20 transition-all duration-300 ${className} ${responsiveClass}`}
@@ -153,13 +163,22 @@ function AdSlot({ adType, width, height, className = '', onAdvertiseClick, isBan
 
 function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
   const [step, setStep]           = useState(1);
-  const [formData, setFormData]   = useState({ title: '', url: '', desktopImage: null, mobileImage: null, desktopImagePreview: '', mobileImagePreview: '', contactEmail: '', company: '', duration: '1', customDuration: '' });
+  const [formData, setFormData]   = useState({ title: '', url: '', desktopImage: null, mobileImage: null, desktopImagePreview: '', mobileImagePreview: '', contactEmail: '', company: '', duration: '1', customDuration: '', customDurationUnit: 'day' });
   const [loading, setLoading]     = useState(false);
   const [errors, setErrors]       = useState({});
   const [uploadProgress, setUploadProgress] = useState({});
   const [showTerms, setShowTerms] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [previewMode, setPreviewMode] = useState('desktop');
+  const contactEmailRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen || step !== 3) return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      contactEmailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [isOpen, step]);
 
   if (!isOpen) return null;
 
@@ -189,12 +208,15 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
   };
 
   const calculatePrice = () => {
-    const days = formData.duration === 'custom' ? parseInt(formData.customDuration) || 0 : parseInt(formData.duration) || 0;
-    const subtotal = days * 50;
-    const discountPct = days >= 30 ? 0.20 : days >= 14 ? 0.15 : days >= 7 ? 0.10 : 0;
-    const discount = subtotal * discountPct;
-    return { days, subtotal, discount, total: subtotal - discount, discountPercentage: discountPct * 100 };
+    const unit = formData.duration === 'custom' ? formData.customDurationUnit : 'day';
+    const quantity = Number(formData.duration === 'custom' ? formData.customDuration : formData.duration);
+    const withinLimits = unit === 'hour'
+      ? quantity >= 1 && quantity <= 24
+      : unit === 'day' && quantity >= 1 && quantity <= 7;
+    if (!Number.isInteger(quantity) || !withinLimits) return null;
+    return calculateDisplayAdPricing(unit, quantity);
   };
+  const pricing = calculatePrice();
 
   const validateStep1 = () => {
     const e = {};
@@ -214,7 +236,8 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
     const e = {};
     if (!formData.contactEmail?.trim()) e.contactEmail = 'Required';
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.contactEmail)) e.contactEmail = 'Invalid email';
-    if (!formData.duration && !formData.customDuration) e.duration = 'Select a duration';
+    if (formData.duration === 'custom' && !calculatePrice()) e.duration = 'Choose 1–24 hours or 1–7 days';
+    else if (!formData.duration && !formData.customDuration) e.duration = 'Select a duration';
     setErrors(e);
     return Object.keys(e).length === 0;
   };
@@ -230,18 +253,51 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
       setStep(1);
       return;
     }
-    setLoading(true);
     try {
       const pricing = calculatePrice();
-      const adData  = { ...formData, url: destination.toString(), adType, dimensions, duration: pricing.days, startDate: new Date().toISOString(), endDate: new Date(Date.now() + pricing.days * 86400000).toISOString(), status: 'pending_payment', approved: false, createdAt: new Date().toISOString() };
+      if (!pricing) {
+        setErrors((previous) => ({ ...previous, duration: 'Choose a valid campaign duration' }));
+        return;
+      }
+      setLoading(true);
+      const startDate = new Date();
+      const adData = {
+        ...formData,
+        url: destination.toString(),
+        adType,
+        dimensions,
+        duration: pricing.durationDays,
+        durationUnit: pricing.unit,
+        durationQuantity: pricing.quantity,
+        displaySchedule: {
+          mode: pricing.scheduleMode,
+          periodsPerDay: pricing.periodsPerDay,
+          totalAdDisplayMinutes: pricing.totalAdDisplayMinutes,
+          displaySecondsPerPeriod: pricing.displaySecondsPerPeriod,
+          turnSeconds: 10,
+          placeholderSeconds: 10,
+        },
+        startDate: startDate.toISOString(),
+        endDate: new Date(startDate.getTime() + pricing.durationDays * 86400000).toISOString(),
+        status: 'pending_payment',
+        approved: false,
+        createdAt: startDate.toISOString(),
+      };
       sessionStorage.setItem('pendingAdData', JSON.stringify(adData));
       const meta = {
         type: 'ad_space',
         product: 'display_ad',
-        durationDays: pricing.days,
+        durationDays: pricing.durationDays,
+        durationUnit: pricing.unit,
+        durationQuantity: pricing.quantity,
         adType,
       };
-      window.location.href = `/payment?${new URLSearchParams({ amount: pricing.total.toFixed(2), currency: 'ZAR', description: `Advertisement: ${adType} - ${pricing.days} day${pricing.days > 1 ? 's' : ''}`, metadata: JSON.stringify(meta), returnUrl: window.location.href })}`;
+      const durationDescription = pricing.unit === 'hour'
+        ? pricing.scheduleMode === 'exclusive'
+          ? 'continuous 24-hour display'
+          : `${pricing.displaySecondsPerPeriod} seconds per hour for 24 hours`
+        : `${pricing.quantity} day${pricing.quantity === 1 ? '' : 's'}`;
+      window.location.href = `/payment?${new URLSearchParams({ amount: pricing.total.toFixed(2), currency: 'ZAR', description: `Advertisement: ${adType} - ${durationDescription}`, metadata: JSON.stringify(meta), returnUrl: window.location.href })}`;
     } catch (err) {
       alert('Error: ' + err.message);
       setLoading(false);
@@ -331,9 +387,7 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
               <div className="space-y-3">
                 {[
                   { val: '1',  label: '1 Day',           sub: 'Testing or short campaigns',   price: 'R 50',    orig: null,   save: null,   badge: null,             badgeColor: '' },
-                  { val: '7',  label: '7 Days',           sub: 'Most popular',                 price: 'R 315',   orig: 'R350', save: 'R35',  badge: 'SAVE 10%',       badgeColor: 'bg-[#329ae1]' },
-                  { val: '14', label: '14 Days',          sub: 'Extended reach',               price: 'R 595',   orig: 'R700', save: 'R105', badge: 'SAVE 15%',       badgeColor: 'bg-emerald-500' },
-                  { val: '30', label: '30 Days',          sub: 'Maximum exposure',             price: 'R 1,200', orig: 'R1,500', save: 'R300', badge: 'BEST VALUE 20%', badgeColor: 'bg-amber-500' },
+                  { val: '7',  label: '7 Days',           sub: '60 display minutes per day',  price: 'R 315',   orig: 'R350', save: 'R35',  badge: 'SAVE 10%',       badgeColor: 'bg-[#329ae1]' },
                 ].map(({ val, label, sub, price, orig, save, badge, badgeColor }) => (
                   <label key={val} className={`flex items-center justify-between p-4 border-2 rounded-2xl cursor-pointer relative transition-all duration-200 ${formData.duration === val ? 'border-[#329ae1] bg-blue-50/50 shadow-sm' : 'border-gray-100 hover:border-gray-300'}`}>
                     {badge && <span className={`absolute -top-2.5 right-4 ${badgeColor} text-white text-[10px] font-bold px-2.5 py-1 rounded-full shadow-sm tracking-wider uppercase`}>{badge}</span>}
@@ -355,16 +409,31 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
                       <p className="font-semibold text-gray-900 text-sm">Custom Duration</p>
                       {formData.duration === 'custom' && (
                         <div className="flex items-center gap-2 mt-2">
-                          <input type="number" min="1" max="365" value={formData.customDuration} onChange={(e) => setFormData(p => ({ ...p, customDuration: e.target.value }))} placeholder="Days" className="w-24 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#329ae1]/20 focus:border-[#329ae1]" />
-                          <span className="text-sm text-gray-600">days</span>
+                          <input
+                            type="number"
+                            min="1"
+                            max={formData.customDurationUnit === 'hour' ? 24 : 7}
+                            value={formData.customDuration}
+                            onChange={(e) => setFormData(p => ({ ...p, customDuration: e.target.value }))}
+                            placeholder={formData.customDurationUnit === 'hour' ? 'Hours' : 'Days'}
+                            className="w-24 p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#329ae1]/20 focus:border-[#329ae1]"
+                          />
+                          <select
+                            value={formData.customDurationUnit}
+                            onChange={(e) => setFormData(p => ({ ...p, customDurationUnit: e.target.value, customDuration: '' }))}
+                            className="p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm"
+                          >
+                            <option value="hour">hours</option>
+                            <option value="day">days</option>
+                          </select>
                         </div>
                       )}
                     </div>
                   </div>
-                  {formData.duration === 'custom' && formData.customDuration && (
+                  {formData.duration === 'custom' && pricing && (
                     <div className="text-right ml-4">
-                      <p className="text-lg font-bold text-[#329ae1]">R {calculatePrice().total.toFixed(0)}</p>
-                      {calculatePrice().discount > 0 && <p className="text-xs text-emerald-600 font-medium">Save R {calculatePrice().discount.toFixed(0)}</p>}
+                      <p className="text-lg font-bold text-[#329ae1]">R {pricing.total.toFixed(0)}</p>
+                      {pricing.discount > 0 && <p className="text-xs text-emerald-600 font-medium">Save R {pricing.discount.toFixed(0)}</p>}
                     </div>
                   )}
                 </label>
@@ -372,20 +441,31 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
               {errors.duration && <p className="text-red-500 text-xs">{errors.duration}</p>}
 
               {/* Order summary */}
-              {(formData.duration || formData.customDuration) && (
+              {pricing && (
                 <div className="bg-gradient-to-r from-blue-50/80 to-indigo-50/50 border border-blue-100 rounded-2xl p-5">
                   <h4 className="font-bold text-gray-900 mb-3 text-sm uppercase tracking-wider">Order Summary</h4>
                   <div className="space-y-2 text-sm">
-                    {[['Ad Space', isBannerAd ? 'Banner' : adType.replace(/_/g, ' ').toUpperCase()], ['Duration', `${calculatePrice().days} day${calculatePrice().days !== 1 ? 's' : ''}`], ['Rate', 'R50/day']].map(([k, v]) => (
+                    {[
+                      ['Ad Space', isBannerAd ? 'Banner' : adType.replace(/_/g, ' ').toUpperCase()],
+                      ['Duration', pricing.unit === 'hour'
+                        ? `${pricing.displaySecondsPerPeriod} seconds per hour for 24 hours`
+                        : `${pricing.quantity} day${pricing.quantity === 1 ? '' : 's'}`],
+                      ['Rate', pricing.unit === 'hour' ? 'R15/hour' : 'R50/day'],
+                      ['Display', pricing.scheduleMode === 'exclusive'
+                        ? 'Exclusive for 24 hours; other ads wait'
+                        : pricing.unit === 'hour'
+                          ? `${pricing.totalAdDisplayMinutes} total minutes across 24 hourly periods`
+                          : `${pricing.totalAdDisplayMinutes} total minutes across ${pricing.quantity} days (${pricing.periodsPerDay} daily periods × ${pricing.displaySecondsPerPeriod} seconds each)`],
+                    ].map(([k, v]) => (
                       <div key={k} className="flex justify-between"><span className="text-gray-500">{k}:</span><span className="font-medium text-gray-700">{v}</span></div>
                     ))}
-                    {calculatePrice().discount > 0 && <>
-                      <div className="flex justify-between"><span className="text-gray-500">Subtotal:</span><span className="line-through text-gray-400">R {calculatePrice().subtotal.toFixed(0)}</span></div>
-                      <div className="flex justify-between text-emerald-600"><span>Discount ({calculatePrice().discountPercentage}%):</span><span>-R {calculatePrice().discount.toFixed(0)}</span></div>
+                    {pricing.discount > 0 && <>
+                      <div className="flex justify-between"><span className="text-gray-500">Subtotal:</span><span className="line-through text-gray-400">R {pricing.subtotal.toFixed(0)}</span></div>
+                      <div className="flex justify-between text-emerald-600"><span>Discount ({pricing.discountPercentage}%):</span><span>-R {pricing.discount.toFixed(0)}</span></div>
                     </>}
                     <div className="flex justify-between pt-3 border-t-2 border-blue-200/50">
                       <span className="text-base font-bold text-gray-900">Total:</span>
-                      <span className="text-2xl font-bold text-[#329ae1]">R {calculatePrice().total.toFixed(0)}</span>
+                      <span className="text-2xl font-bold text-[#329ae1]">R {pricing.total.toFixed(0)}</span>
                     </div>
                   </div>
                 </div>
@@ -397,7 +477,7 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
                   <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Company Name (optional)</label>
                   <input type="text" value={formData.company} onChange={(e) => setFormData(p => ({ ...p, company: e.target.value }))} placeholder="Your company" className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#329ae1]/20 focus:border-[#329ae1] transition-all duration-200 text-sm" />
                 </div>
-                <div>
+                <div ref={contactEmailRef} className="scroll-mt-24">
                   <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Contact Email *</label>
                   <input type="email" value={formData.contactEmail} onChange={(e) => setFormData(p => ({ ...p, contactEmail: e.target.value }))} placeholder="contact@company.com" className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#329ae1]/20 focus:border-[#329ae1] transition-all duration-200 text-sm" />
                   {errors.contactEmail && <p className="text-red-500 text-xs mt-1.5">{errors.contactEmail}</p>}
@@ -408,8 +488,8 @@ function AdCreationModal({ isOpen, onClose, adType, dimensions }) {
                 <div className="flex gap-3">
                   <CreditCard className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
                   <ul className="text-sm text-amber-800 list-disc list-inside space-y-1.5">
-                    <li>Ad goes live within 24 hours of payment</li>
-                    <li>Duration starts from activation date</li>
+                    <li>Ads start at the next available time for their slot</li>
+                    <li>Full-day campaigns occupy the slot exclusively for 24 hours</li>
                     <li>Confirmation sent to your email</li>
                     <li>Secure payment powered by Stripe</li>
                   </ul>
@@ -667,7 +747,9 @@ export default function NewsGrid({ articles }) {
       if (!result.success) throw new Error(result.error || 'Failed to create ad');
 
       sessionStorage.removeItem('pendingAdData');
-      alert(`🎉 Ad Published!\n\nAd ID: ${result.id}\nAmount: ${adData.currency} ${adData.amount}\n\nYour ad is now live!`);
+      const startTime = result.startDate ? new Date(result.startDate) : null;
+      const startsLater = startTime && startTime.getTime() > Date.now();
+      alert(`🎉 Ad ${startsLater ? 'Scheduled' : 'Published'}!\n\nAd ID: ${result.id}\nAmount: ${adData.currency} ${adData.amount}\n${startTime ? `Starts: ${startTime.toLocaleString()}` : 'Your ad is now live.'}`);
       window.history.replaceState({}, document.title, window.location.pathname);
       setTimeout(() => window.location.reload(), 800);
     } catch (err) {

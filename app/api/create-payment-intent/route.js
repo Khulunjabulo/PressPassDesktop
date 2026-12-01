@@ -4,6 +4,7 @@ import { getFirestoreDb } from '@/lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
 import { authenticateRequest, hasPublisherApproval } from '@/lib/serverAuth';
 import { calculateAdPrice } from '@/lib/adPricing';
+import { calculateDisplayAdPricing } from '@/lib/displayAdSchedule';
 import { getPaymentDocumentRef } from '@/lib/paymentRecords';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
@@ -236,19 +237,44 @@ export async function POST(request) {
       paymentMetadata = uploadAttempt.paymentMetadata;
       idempotencyKey = uploadAttempt.idempotencyKey;
     } else if (checkoutProduct === 'display_ad') {
-      const durationDays = Number(metadata.durationDays);
-      if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 365) {
-        return NextResponse.json({ success: false, error: 'Invalid ad duration' }, { status: 400 });
+      const durationUnit = metadata.durationUnit;
+      const durationQuantity = Number(metadata.durationQuantity);
+      let pricing;
+      if (durationUnit === 'hour' || durationUnit === 'day') {
+        const validQuantity = Number.isInteger(durationQuantity) &&
+          (durationUnit === 'hour'
+            ? durationQuantity >= 1 && durationQuantity <= 24
+            : durationQuantity >= 1 && durationQuantity <= 7);
+        if (!validQuantity) {
+          return NextResponse.json({ success: false, error: 'Invalid ad duration' }, { status: 400 });
+        }
+        pricing = calculateDisplayAdPricing(durationUnit, durationQuantity);
+      } else {
+        if (durationUnit !== undefined) {
+          return NextResponse.json({ success: false, error: 'Invalid ad duration unit' }, { status: 400 });
+        }
+        const durationDays = Number(metadata.durationDays);
+        if (!Number.isInteger(durationDays) || durationDays < 1 || durationDays > 365) {
+          return NextResponse.json({ success: false, error: 'Invalid ad duration' }, { status: 400 });
+        }
+        const subtotal = durationDays * 50;
+        const discountRate = durationDays >= 30 ? 0.2 : durationDays >= 14 ? 0.15 : durationDays >= 7 ? 0.1 : 0;
+        pricing = {
+          durationDays,
+          total: Math.round((subtotal * (1 - discountRate) + Number.EPSILON) * 100) / 100,
+        };
       }
-      const subtotal = durationDays * 50;
-      const discountRate = durationDays >= 30 ? 0.2 : durationDays >= 14 ? 0.15 : durationDays >= 7 ? 0.1 : 0;
-      amount = Math.round((subtotal * (1 - discountRate) + Number.EPSILON) * 100) / 100;
+      amount = pricing.total;
       paymentMetadata = {
         type: 'ad_space',
         product: 'display_ad',
         ownerUid: identity.uid,
-        durationDays: String(durationDays),
+        durationDays: String(pricing.durationDays),
         adType: typeof metadata.adType === 'string' ? metadata.adType.slice(0, 40) : '',
+        ...(durationUnit ? {
+          durationUnit,
+          durationQuantity: String(durationQuantity),
+        } : {}),
       };
     } else if (checkoutProduct === 'extension' && typeof metadata.adId === 'string' && metadata.adId) {
       const quantity = Number(metadata.duration?.quantity);
