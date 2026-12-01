@@ -23,7 +23,7 @@ export default function ForgotPasswordForm() {
                   height={48}
                 />
               </div>
-              <h1 className="text-3xl font-bold mb-2">MediaHub</h1>
+              <h1 className="text-3xl font-bold mb-2">Press Pass</h1>
               <p className="text-blue-100">Publishing Platform</p>
             </div>
             <div className="space-y-6">

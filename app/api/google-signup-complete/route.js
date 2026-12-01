@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 import { getFirestoreDb, getAuth } from '../../../lib/firebase-admin';
 import { authenticateRequest } from '../../../lib/serverAuth';
+import { LEGAL_LAST_UPDATED } from '../../../lib/legalContent.js';
 
 export async function POST(request) {
   console.log('🚀 Starting Google sign-up completion process...');
@@ -16,6 +17,17 @@ export async function POST(request) {
         success: false, 
         error: 'Missing required fields: uid, role, additionalData' 
       }, { status: 400 });
+    }
+
+    if (
+      additionalData.legalAcceptance?.termsAccepted !== true ||
+      additionalData.legalAcceptance?.privacyAccepted !== true ||
+      additionalData.legalAcceptance?.ageAndGuardianConsentConfirmed !== true
+    ) {
+      return NextResponse.json(
+        { success: false, error: 'Terms, privacy, and age/guardian confirmation are required' },
+        { status: 400 }
+      );
     }
 
     // Validate role
@@ -76,7 +88,13 @@ export async function POST(request) {
       isActive: true,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      signUpMethod: 'google'
+      signUpMethod: 'google',
+      legalAcceptance: {
+        termsVersion: LEGAL_LAST_UPDATED,
+        privacyVersion: LEGAL_LAST_UPDATED,
+        acceptedAt: new Date().toISOString(),
+        ageAndGuardianConsentConfirmed: true,
+      },
     };
 
     if (role === 'reader') {

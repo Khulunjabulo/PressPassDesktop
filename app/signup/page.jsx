@@ -145,7 +145,7 @@ function RegistrationForm() {
     let valid = true;
 
     if (!readerFormData.agreeToTerms) {
-      errs.agreeToTerms = 'You must agree to the Terms of Service and Privacy Policy.';
+      errs.agreeToTerms = 'You must agree to the Terms and Privacy Policy and confirm any required guardian permission.';
       valid = false;
     }
     if (!readerFormData.firstName.trim()) {
@@ -192,7 +192,7 @@ function RegistrationForm() {
     let valid = true;
 
     if (!publisherFormData.agreeToTerms) {
-      errs.agreeToTerms = 'You must agree to the Terms of Service and Privacy Policy.';
+      errs.agreeToTerms = 'You must agree to the Terms and Privacy Policy and confirm any required guardian permission.';
       valid = false;
     }
     if (!publisherFormData.companyName.trim()) {
@@ -335,7 +335,7 @@ function RegistrationForm() {
                 <div className="bg-white/20 p-4 rounded-full inline-block mb-4">
                   <img src="/Presspass.png" alt="News Icon" className="w-12 h-12" />
                 </div>
-                <h1 className="text-2xl md:text-3xl font-bold mb-2">MediaHub</h1>
+                <h1 className="text-2xl md:text-3xl font-bold mb-2">Press Pass</h1>
                 <p className="text-blue-100">Publishing Platform</p>
               </div>
               <div className="space-y-4 md:space-y-6">
@@ -407,6 +407,7 @@ function RegistrationForm() {
                         I agree to the
                         <a href="/terms" target="_blank" className="text-blue-600 underline ml-1">Terms of Service</a> and
                         <a href="/privacy" target="_blank" className="text-blue-600 underline ml-1">Privacy Policy</a>.
+                        If I am under 18, my parent or legal guardian has given permission for me to create an account.
                       </span>
                     </label>
                     <FieldError msg={readerErrors.agreeToTerms} id="reader-terms-error" />
@@ -554,7 +555,11 @@ function RegistrationForm() {
                         onChange={handlePublisherInputChange}
                         className="mr-3"
                       />
-                      <span className="text-sm">I agree to the Terms of Service and Privacy Policy</span>
+                      <span className="text-sm">
+                        I agree to the <a href="/terms" target="_blank" className="text-blue-600 underline">Terms of Service</a> and{' '}
+                        <a href="/privacy" target="_blank" className="text-blue-600 underline">Privacy Policy</a>.
+                        If I am under 18, my parent or legal guardian has given permission for me to create an account.
+                      </span>
                     </label>
                     <FieldError msg={publisherErrors.agreeToTerms} id="publisher-terms-error" />
                   </div>
@@ -823,7 +828,7 @@ function RegistrationForm() {
 // useSearchParams() does not crash during static prerendering at build time.
 // The fallback spinner is shown while the page hydrates on the client.
 // ─────────────────────────────────────────────────────────────────────────────
-export default function MediaHubRegistration() {
+export default function PressPassRegistration() {
   return (
     <Suspense
       fallback={

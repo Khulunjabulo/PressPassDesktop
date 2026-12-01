@@ -113,7 +113,7 @@ export async function POST(request) {
     try {
       console.log('📧 Sending email notification...');
       await db.collection('mail').add({
-        to: process.env.ADMIN_EMAIL || 'admin@yourdomain.com',
+        to: process.env.ADMIN_EMAIL || 'Partners@presspass.africa',
         message: {
           subject: `New Support Ticket: ${ticketNumber}`,
           html: `

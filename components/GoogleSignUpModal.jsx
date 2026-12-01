@@ -353,7 +353,9 @@ const GoogleSignUpModal = ({
                   required
                 />
                 <span className="text-sm text-gray-600">
-                  I agree to the Terms of Service and Privacy Policy
+                  I agree to the <a href="/terms" target="_blank" rel="noreferrer" className="text-blue-600 underline">Terms of Service</a> and{' '}
+                  <a href="/privacy" target="_blank" rel="noreferrer" className="text-blue-600 underline">Privacy Policy</a>.
+                  If I am under 18, my parent or legal guardian has given permission for me to create an account.
                 </span>
               </label>
 

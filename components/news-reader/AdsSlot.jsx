@@ -83,8 +83,9 @@ export default function AdSlot({
 
         {/* Text */}
         <h3 className="text-yellow-400 font-bold text-lg mb-2">Advertise Here</h3>
-        <p className="text-white text-sm mb-1">Partners@presspass.africa</p>
-        <p className="text-white text-sm">Phone: +27 87 XXX XXX</p>
+        <a className="text-white text-sm mb-1 underline" href="mailto:Partners@presspass.africa">
+          Partners@presspass.africa
+        </a>
       </div>
     );
   }

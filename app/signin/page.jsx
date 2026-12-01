@@ -469,7 +469,7 @@ export default function SignIn() {
                 <div className="bg-white/20 p-4 rounded-full inline-block mb-4">
                   <Image src="/Presspass.png" alt="News Icon" className="w-12 h-12" width={48} height={48} />
                 </div>
-                <h1 className="text-2xl md:text-3xl font-bold mb-2">MediaHub</h1>
+                <h1 className="text-2xl md:text-3xl font-bold mb-2">Press Pass</h1>
                 <p className="text-blue-100">Publishing Platform</p>
               </div>
               <div className="space-y-4 md:space-y-6">

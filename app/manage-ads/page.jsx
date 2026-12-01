@@ -32,6 +32,11 @@ function ManageAdsContent() {
   const [extensionDays, setExtensionDays] = useState(7);
   const [extensionCost, setExtensionCost] = useState(0);
   const [processing, setProcessing] = useState(false);
+  const [reportingAd, setReportingAd] = useState(null);
+  const [reportMessage, setReportMessage] = useState('');
+  const [sendingReport, setSendingReport] = useState(false);
+  const [reportError, setReportError] = useState('');
+  const [reportSent, setReportSent] = useState(false);
   const [publisherId, setPublisherId] = useState('');
   const [userData, setUserData] = useState(null);
   const [debugInfo, setDebugInfo] = useState(null);
@@ -257,6 +262,36 @@ function ManageAdsContent() {
     }
   };
 
+  const handleReportAdIssue = async (event) => {
+    event.preventDefault();
+    if (!reportingAd || reportMessage.trim().length < 10) {
+      setReportError('Describe the problem in at least 10 characters.');
+      return;
+    }
+
+    try {
+      setSendingReport(true);
+      setReportError('');
+      const response = await fetch('/api/ads/report-issue', {
+        method: 'POST',
+        headers: {
+          ...(await getAuthorizationHeaders()),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ adId: reportingAd.id, message: reportMessage.trim() }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || 'Could not send your report');
+      }
+      setReportSent(true);
+    } catch (error) {
+      setReportError(error.message || 'Could not send your report');
+    } finally {
+      setSendingReport(false);
+    }
+  };
+
   const getAdStatus = (ad) => {
     if (ad.status === 'active' && ad.paymentVerified) {
       return { text: 'Paid · Active', color: 'text-green-600 bg-green-100', icon: CheckCircle };
@@ -461,7 +496,7 @@ function ManageAdsContent() {
             <p className="text-gray-600 mb-6">
               {allAds.length > 0 
                 ? `There are ${allAds.length} ads in the database, but none match your account. Check the debug info above.`
-                : 'Start advertising on MediaHub to reach millions of readers'
+                : 'Start advertising on Press Pass to reach readers'
               }
             </p>
             <button
@@ -562,6 +597,19 @@ function ManageAdsContent() {
                         </div>
 
                         <div className="flex flex-wrap gap-3">
+                          {(ad.paymentVerified || ad.paymentIntentId || ad.paymentInfo?.paymentIntentId) && (
+                            <button
+                              onClick={() => {
+                                setReportingAd(ad);
+                                setReportMessage('');
+                                setReportError('');
+                                setReportSent(false);
+                              }}
+                              className="px-4 py-2 bg-amber-100 text-amber-800 rounded-lg hover:bg-amber-200 flex items-center gap-2 text-sm font-medium"
+                            >
+                              Report paid ad problem
+                            </button>
+                          )}
                           <button
                             onClick={() => handleExtendAd(ad)}
                             className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 flex items-center gap-2 text-sm font-medium"
@@ -587,6 +635,68 @@ function ManageAdsContent() {
           </div>
         )}
       </div>
+
+      {reportingAd && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full p-6">
+            <h2 className="text-xl font-bold text-gray-900 mb-2">Report a paid ad problem</h2>
+            <p className="text-sm text-gray-600 mb-4">
+              Ad: <strong>{reportingAd.title}</strong>. Your report will be emailed to Partners@presspass.africa.
+            </p>
+            {reportSent ? (
+              <div role="status" className="rounded-lg bg-green-50 p-4 text-green-800">
+                Your report was emailed. We’ll review the delivery issue.
+              </div>
+            ) : (
+              <form onSubmit={handleReportAdIssue}>
+                <label htmlFor="ad-issue-message" className="block text-sm font-medium text-gray-700 mb-2">
+                  Describe what went wrong
+                </label>
+                <textarea
+                  id="ad-issue-message"
+                  value={reportMessage}
+                  onChange={(event) => setReportMessage(event.target.value)}
+                  minLength={10}
+                  maxLength={4000}
+                  rows={5}
+                  required
+                  className="w-full rounded-lg border border-gray-300 p-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                  placeholder="Include the dates or times affected and what you expected to happen."
+                />
+                <p className="text-xs text-gray-500 mt-1">10–4000 characters. Your account email and ad ID will be included.</p>
+                {reportError && <p role="alert" className="text-sm text-red-700 mt-2">{reportError}</p>}
+                <div className="flex justify-end gap-3 mt-5">
+                  <button
+                    type="button"
+                    onClick={() => setReportingAd(null)}
+                    disabled={sendingReport}
+                    className="px-5 py-2 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={sendingReport || reportMessage.trim().length < 10}
+                    className="px-5 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {sendingReport ? 'Sending…' : 'Send report'}
+                  </button>
+                </div>
+              </form>
+            )}
+            {reportSent && (
+              <div className="flex justify-end mt-5">
+                <button onClick={() => setReportingAd(null)} className="px-5 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700">
+                  Done
+                </button>
+              </div>
+            )}
+            <p className="text-xs text-gray-500 mt-4">
+              Email us directly instead: <a className="underline" href="mailto:Partners@presspass.africa">Partners@presspass.africa</a>.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Extend Duration Modal */}
       {showExtendModal && selectedAd && (

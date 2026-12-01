@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { authenticateRequest } from '../../../lib/serverAuth';
+import { LEGAL_LAST_UPDATED } from '../../../lib/legalContent.js';
 
 export async function POST(request) {
   console.log('📝 Processing email signup...');
@@ -29,13 +30,17 @@ export async function POST(request) {
       publicationType,
       audienceType,
       monthlyReadership,
-      contactName
+      contactName,
+      legalAcceptance
     } = body;
 
     if (
       typeof uid !== 'string' ||
       typeof email !== 'string' ||
-      !['reader', 'publisher'].includes(role)
+      !['reader', 'publisher'].includes(role) ||
+      legalAcceptance?.termsAccepted !== true ||
+      legalAcceptance?.privacyAccepted !== true ||
+      legalAcceptance?.ageAndGuardianConsentConfirmed !== true
     ) {
       return NextResponse.json(
         { success: false, error: 'Valid uid, email, and role are required' },
@@ -92,7 +97,13 @@ export async function POST(request) {
       isActive: true,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      signUpMethod: signUpMethod || 'email'
+      signUpMethod: signUpMethod || 'email',
+      legalAcceptance: {
+        termsVersion: LEGAL_LAST_UPDATED,
+        privacyVersion: LEGAL_LAST_UPDATED,
+        acceptedAt: new Date().toISOString(),
+        ageAndGuardianConsentConfirmed: true,
+      },
     };
 
     if (role === 'reader') {
