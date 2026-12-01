@@ -82,6 +82,7 @@ Other central Firestore data includes publishers and their nested articles/subsc
 ## Publisher and reader workflows
 
 - Reader favourites are mirrored to publisher subscriber records; the publisher landing table uses those records for its viewer count.
+- The reader favorites page supports publication/date and saved-story category filters, sharing, and live paid-ad placements. Ad slots load active campaigns through `/api/ads`, honor the schedule in `lib/displayAdSchedule.js`, and record impressions/clicks through `/api/ads/analytics`; the favorites page does not display mock ads.
 - Publisher landing page displays live registered publication names, at most five at a time, rotating the visible window every ten seconds. Publication names are display-only, and earnings are shown as private.
 - Publisher testimonials are submitted from the publisher profile. The API keys the record by publisher ID, so a publisher edits one testimonial rather than creating duplicates.
 - PDF publishing extracts text, asks the AI endpoint to identify stories, falls back to pattern-based detection if AI processing fails, and can render and upload page images through Cloudinary.

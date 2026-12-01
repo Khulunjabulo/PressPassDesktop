@@ -1,161 +1,122 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { fetchRandomAd, trackAdImpression, trackAdClick } from '@/lib/adsApi';
+import { useEffect, useState } from 'react';
+import { selectDisplayAd } from '@/lib/displayAdSchedule';
+import { isAdultAdUrl, normalizeAdDestinationUrl } from '@/lib/adUrlPolicy';
 
-export default function AdSlot({ 
-  label = 'Advertisement', 
-  height = 250, 
+const AD_TYPE_ALIASES = {
+  rectangles: 'sidebar_rectangle',
+  skyscrapers: 'sidebar_skyscraper',
+};
+
+async function trackAdEvent(adId, action) {
+  try {
+    const response = await fetch('/api/ads/analytics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adId, action }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Ad ${action} tracking failed: ${response.status}`);
+    }
+  } catch (error) {
+    console.error(`Failed to track ad ${action}:`, error);
+  }
+}
+
+export default function AdSlot({
+  label = 'Sponsored advertisement',
+  height = 250,
   width = '100%',
   preferredType = null,
-  showFallback = true,
-  className = ''
+  className = '',
 }) {
-  const [ad, setAd] = useState(null);
+  const adType = AD_TYPE_ALIASES[preferredType] || preferredType || 'all';
+  const [ads, setAds] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
-    const loadAd = async () => {
+    let active = true;
+
+    const loadAds = async () => {
       try {
-        setLoading(true);
-        const response = await fetchRandomAd(preferredType);
-        
-        if (response.success && response.data) {
-          setAd(response.data);
-          await trackAdImpression(response.data.id);
-        } else {
-          setError('No ads available');
+        const response = await fetch(
+          `/api/ads?type=${encodeURIComponent(adType)}&status=active`,
+          { cache: 'no-store' }
+        );
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(data.error || `Ad request failed: ${response.status}`);
         }
-      } catch (err) {
-        setError(err.message);
+
+        if (active) setAds(Array.isArray(data.ads) ? data.ads : []);
+      } catch (error) {
+        console.error(`Failed to load ${adType} ads:`, error);
+        if (active) setAds([]);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
-    loadAd();
-  }, [preferredType]);
+    loadAds();
+    const refreshId = window.setInterval(loadAds, 60_000);
 
-  const handleAdClick = async () => {
-    if (ad) {
-      await trackAdClick(ad.id);
-      if (ad.link && ad.link !== '#') {
-        window.open(ad.link, '_blank', 'noopener,noreferrer');
-      }
-    }
-  };
+    return () => {
+      active = false;
+      window.clearInterval(refreshId);
+    };
+  }, [adType]);
 
-  // Loading state
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(intervalId);
+  }, []);
+
+  const ad = selectDisplayAd(ads, now);
+  const destination = ad ? normalizeAdDestinationUrl(ad.url) : null;
+  const imageIsValid = typeof ad?.desktopImage === 'string' &&
+    ad.desktopImage.startsWith('data:image/');
+  const isEligibleAd = ad && imageIsValid && destination && !isAdultAdUrl(destination);
+
+  useEffect(() => {
+    if (isEligibleAd) void trackAdEvent(ad.id, 'impression');
+  }, [ad?.id, isEligibleAd]);
+
   if (loading) {
     return (
-      <div 
-        className={`w-full bg-gray-100 animate-pulse flex items-center justify-center rounded-md border border-gray-200 ${className}`}
+      <div
+        className={`w-full rounded-2xl border border-blue-100 bg-blue-50/70 animate-pulse ${className}`}
         style={{ height, width }}
-        aria-label="Loading advertisement"
-      >
-        <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-6 w-6 border-b-2 border-gray-600"></div>
-          <p className="text-sm text-gray-500 mt-2">Loading ad...</p>
-        </div>
-      </div>
+        aria-label={`Loading ${label.toLowerCase()}`}
+      />
     );
   }
 
-  // Error or fallback state
-  if (error || !ad) {
-    if (!showFallback) return null;
-    
-    return (
-      <div 
-        className={`w-full flex flex-col items-center justify-center rounded-md border border-gray-200 ${className}`}
-        style={{ height, width, backgroundColor: '#3ba6e7' }}
-        aria-label="Advertisement placeholder"
-      >
-        {/* Image */}
-        <div className="w-48 h-48 mb-4">
-          <img
-            src="/Presspass.png"
-            alt="PressPass Logo"
-            className="w-full h-full object-contain"
-          />
-        </div>
+  if (!isEligibleAd) return null;
 
-        {/* Text */}
-        <h3 className="text-yellow-400 font-bold text-lg mb-2">Advertise Here</h3>
-        <a className="text-white text-sm mb-1 underline" href="mailto:Partners@presspass.africa">
-          Partners@presspass.africa
-        </a>
-      </div>
-    );
-  }
-
-  // Render actual fetched ad
   return (
-    <div 
-      className={`w-full rounded-md overflow-hidden shadow-sm border border-gray-200 cursor-pointer transition-transform hover:scale-[1.02] ${className}`}
+    <a
+      href={destination.toString()}
+      target="_blank"
+      rel="noopener noreferrer sponsored"
+      onClick={() => void trackAdEvent(ad.id, 'click')}
+      className={`group relative block overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#329ae1] focus-visible:ring-offset-2 ${className}`}
       style={{ height, width }}
-      onClick={handleAdClick}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          handleAdClick();
-        }
-      }}
-      aria-label={`Advertisement: ${ad.title}`}
+      aria-label={`${label}: ${ad.title || 'Open sponsored advertisement'}`}
     >
-      <div 
-        className="w-full h-full relative flex flex-col"
-        style={{ backgroundColor: ad.backgroundColor }}
-      >
-        {/* Ad Image */}
-        {ad.image && (
-          <div className="flex-shrink-0">
-            <img 
-              src={ad.image} 
-              alt={ad.title}
-              className="w-full object-cover"
-              style={{ 
-                height: ad.type === 'banner' ? '60%' : ad.type === 'skyscraper' ? '60%' : '60%'
-              }}
-              loading="lazy"
-            />
-          </div>
-        )}
-        
-        {/* Ad Content */}
-        <div className="flex-1 p-3 flex flex-col justify-between">
-          <div>
-            <div className="text-xs opacity-75 mb-1" style={{ color: ad.textColor }}>
-              {ad.company}
-            </div>
-            
-            <h3 className="font-bold text-sm mb-1 line-clamp-2" style={{ color: ad.textColor }}>
-              {ad.title}
-            </h3>
-            
-            <p className="text-xs opacity-90 line-clamp-2 mb-2" style={{ color: ad.textColor }}>
-              {ad.description}
-            </p>
-          </div>
-          
-          <button 
-            className="bg-white bg-opacity-20 hover:bg-opacity-30 px-3 py-1 rounded text-xs font-medium transition-colors self-start"
-            style={{ color: ad.textColor }}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleAdClick();
-            }}
-          >
-            {ad.buttonText}
-          </button>
-        </div>
-        
-        <div className="absolute top-1 right-1 bg-black bg-opacity-50 text-white text-xs px-1 rounded">
-          Ad
-        </div>
-      </div>
-    </div>
+      <img
+        src={ad.desktopImage}
+        alt={ad.title || 'Sponsored advertisement'}
+        className="h-full w-full object-contain"
+        loading="lazy"
+        decoding="async"
+      />
+      <span className="absolute left-3 top-3 rounded-full bg-black/65 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white backdrop-blur-sm">
+        Sponsored
+      </span>
+    </a>
   );
 }

@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Card, CardContent } from '@/components/UI/Cards';
 import {
   Search, Heart, ChevronRight, User, Plus, Building,
-  Linkedin, Youtube, Facebook, ArrowRight, Clock, FileText,
+  Linkedin, Facebook, ArrowRight, Clock, FileText, Share2,
   Calendar, X, ChevronDown, Filter
 } from 'lucide-react';
 import { useFavorites } from '@/hooks/useFavorites';
@@ -14,7 +14,6 @@ import AdSlot from '@/components/news-reader/AdsSlot';
 import FavoriteButton from '@/components/FavoriteButton';
 import PublisherFavoriteButton from '@/components/PublisherFavoriteButton';
 import NewsReaderHeader from '@/components/news-reader/Header';
-import MobileBottomNav from '@/components/news-reader/MobileBottomNav';
 
 // ─── Date Helpers ──────────────────────────────────────────────────────────────
 function parseFavoritedAt(value) {
@@ -357,6 +356,9 @@ export default function FavoritesPage() {
   const [activeTab, setActiveTab] = useState('all');
   const [publishersModalOpen, setPublishersModalOpen] = useState(false);
   const [selectedDate, setSelectedDate] = useState(null);
+  const [selectedCategory, setSelectedCategory] = useState('');
+  const [categoryMenuOpen, setCategoryMenuOpen] = useState(false);
+  const [shareMessage, setShareMessage] = useState('');
 
   const favoriteStats = getFavoriteStats();
 
@@ -367,6 +369,22 @@ export default function FavoritesPage() {
   const filteredPublishers = selectedDate
     ? favoritePublishers.filter(p => toDateKey(parseFavoritedAt(p.favoritedAt)) === selectedDate)
     : favoritePublishers;
+  const availableCategories = Array.from(new Set(
+    favorites
+      .map((favorite) => favorite.category)
+      .filter((category) => typeof category === 'string' && category.trim())
+  )).sort((a, b) => a.localeCompare(b));
+  const categoryFilter = activeTab === 'stories' ? selectedCategory : '';
+  const filteredFavoriteGroups = activeTab !== 'all' && activeTab !== 'publishers'
+    ? getGroupedFavorites(activeTab)
+        .map((publication) => ({
+          ...publication,
+          stories: categoryFilter
+            ? publication.stories.filter((story) => story.category === categoryFilter)
+            : publication.stories,
+        }))
+        .filter((publication) => publication.stories.length > 0)
+    : [];
 
   const handleAddMore = () => router.push('/news-reader/search');
   const handlePublicationClick = (publication) => {
@@ -384,6 +402,40 @@ export default function FavoritesPage() {
   const handleDateSelect = (date) => {
     setSelectedDate(date);
     if (date) setActiveTab('publishers');
+  };
+  const handleShare = async (platform) => {
+    const url = new URL('/news-reader', window.location.origin).toString();
+    const encodedUrl = encodeURIComponent(url);
+
+    if (platform === 'facebook') {
+      window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    if (platform === 'linkedin') {
+      window.open(`https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'Press Pass news',
+          text: 'Discover local news and publishers on Press Pass.',
+          url,
+        });
+        setShareMessage('Share sheet opened');
+        return;
+      }
+
+      if (!navigator.clipboard?.writeText) throw new Error('Sharing is not supported in this browser.');
+      await navigator.clipboard.writeText(url);
+      setShareMessage('Favorites link copied');
+    } catch (shareError) {
+      if (shareError.name === 'AbortError') return;
+      console.error('Failed to share favorites:', shareError);
+      setShareMessage('Could not share this link');
+    }
   };
 
   if (loading) {
@@ -416,7 +468,6 @@ export default function FavoritesPage() {
   return (
     <div className="min-h-screen bg-gray-50/60">
       <NewsReaderHeader />
-      <MobileBottomNav />
 
       <PublishersModal isOpen={publishersModalOpen} onClose={() => setPublishersModalOpen(false)} />
 
@@ -439,13 +490,50 @@ export default function FavoritesPage() {
               </div>
 
               <div className="space-y-1">
-                <button className="flex items-center justify-between w-full py-2.5 px-3 rounded-xl hover:bg-gray-100 transition-all duration-200 group">
-                  <div className="flex items-center space-x-3">
-                    <Filter className="w-4 h-4 text-gray-400 group-hover:text-[#329ae1] transition-colors" />
-                    <span className="text-sm font-medium text-gray-700">Category</span>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-gray-400" />
-                </button>
+                <div className="relative">
+                  <button
+                    onClick={() => setCategoryMenuOpen((isOpen) => !isOpen)}
+                    aria-expanded={categoryMenuOpen}
+                    className="group flex w-full items-center justify-between rounded-xl px-3 py-2.5 transition-all duration-200 hover:bg-gray-100"
+                  >
+                    <span className="flex items-center gap-3">
+                      <Filter className="h-4 w-4 text-gray-400 transition-colors group-hover:text-[#329ae1]" />
+                      <span className="text-sm font-medium text-gray-700">
+                        {selectedCategory || 'Category'}
+                      </span>
+                    </span>
+                    <ChevronDown className={`h-4 w-4 text-gray-400 transition-transform ${categoryMenuOpen ? 'rotate-180' : ''}`} />
+                  </button>
+                  {categoryMenuOpen && (
+                    <div className="absolute left-0 right-0 z-30 mt-2 overflow-hidden rounded-2xl border border-gray-100 bg-white p-2 shadow-xl">
+                      <button
+                        onClick={() => {
+                          setSelectedCategory('');
+                          setActiveTab('stories');
+                          setCategoryMenuOpen(false);
+                        }}
+                        className="w-full rounded-xl px-3 py-2 text-left text-sm text-gray-700 transition-colors hover:bg-blue-50 hover:text-[#329ae1]"
+                      >
+                        All categories
+                      </button>
+                      {availableCategories.length > 0 ? availableCategories.map((category) => (
+                        <button
+                          key={category}
+                          onClick={() => {
+                            setSelectedCategory(category);
+                            setActiveTab('stories');
+                            setCategoryMenuOpen(false);
+                          }}
+                          className="w-full rounded-xl px-3 py-2 text-left text-sm capitalize text-gray-700 transition-colors hover:bg-blue-50 hover:text-[#329ae1]"
+                        >
+                          {category}
+                        </button>
+                      )) : (
+                        <p className="px-3 py-2 text-xs text-gray-400">No saved story categories yet</p>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 <DateFilterDropdown
                   favoritePublishers={favoritePublishers}
@@ -453,10 +541,13 @@ export default function FavoritesPage() {
                   onSelectDate={handleDateSelect}
                 />
 
-                <button className="flex items-center justify-between w-full py-2.5 px-3 rounded-xl hover:bg-gray-100 transition-all duration-200 group">
+                <button
+                  onClick={() => setPublishersModalOpen(true)}
+                  className="group flex w-full items-center justify-between rounded-xl px-3 py-2.5 transition-all duration-200 hover:bg-gray-100"
+                >
                   <div className="flex items-center space-x-3">
                     <FileText className="w-4 h-4 text-gray-400 group-hover:text-[#329ae1] transition-colors" />
-                    <span className="text-sm font-medium text-gray-700">Publication</span>
+                    <span className="text-sm font-medium text-gray-700">Browse Publications</span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-gray-400" />
                 </button>
@@ -465,28 +556,42 @@ export default function FavoritesPage() {
           </aside>
 
           {/* ── Main Content ── */}
-          <main className="flex-1 p-4 sm:p-6">
+          <main className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
 
             {/* Header */}
-            <div className="flex items-center justify-between mb-8">
-              <div>
-                <h2 className="text-2xl md:text-3xl font-bold text-gray-900 tracking-tight">My Favorites</h2>
-                <p className="text-sm text-gray-500 mt-1">Manage your saved publishers and stories</p>
-              </div>
-              <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 bg-orange-400 rounded-full flex items-center justify-center overflow-hidden shadow-md ring-2 ring-white">
-                  {currentUser?.profilePicture ? (
-                    <img src={currentUser.profilePicture} alt="Profile" className="w-full h-full object-cover" />
-                  ) : (
-                    <User className="w-5 h-5 text-white" />
-                  )}
+            <div className="relative mb-8 overflow-hidden rounded-3xl border border-blue-100 bg-gradient-to-br from-white via-blue-50 to-[#329ae1]/10 p-5 shadow-sm sm:p-7">
+              <div className="pointer-events-none absolute -right-10 -top-16 h-48 w-48 rounded-full bg-[#329ae1]/10 blur-2xl" />
+              <div className="relative flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-white/80 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#1e5f96] shadow-sm">
+                    <Heart className="h-3.5 w-3.5 fill-[#329ae1] text-[#329ae1]" />
+                    Your reading library
+                  </div>
+                  <h2 className="text-2xl font-bold tracking-tight text-gray-900 md:text-3xl">My Favorites</h2>
+                  <p className="mt-1 text-sm text-gray-600">Your saved publishers and stories, all in one place.</p>
                 </div>
-                <button onClick={handleAddMore} className="p-2.5 bg-white border border-gray-200 rounded-xl hover:bg-gray-50 hover:shadow-md transition-all duration-200 shadow-sm" title="Browse more articles">
-                  <Plus className="w-5 h-5 text-gray-700" />
-                </button>
-                <button onClick={refreshFavorites} className="px-4 py-2.5 bg-[#329ae1] text-white text-sm font-medium rounded-xl hover:bg-[#2580c0] hover:shadow-lg hover:shadow-[#329ae1]/20 transition-all duration-300 shadow-sm">
-                  Refresh
-                </button>
+                <div className="flex items-center gap-2.5 sm:gap-3">
+                  <div className="h-10 w-10 flex-shrink-0 overflow-hidden rounded-full bg-orange-400 shadow-md ring-2 ring-white">
+                    {currentUser?.profilePicture ? (
+                      <img src={currentUser.profilePicture} alt="Profile" className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center">
+                        <User className="h-5 w-5 text-white" />
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    onClick={handleAddMore}
+                    className="rounded-xl border border-gray-200 bg-white p-2.5 shadow-sm transition-all duration-200 hover:bg-gray-50 hover:shadow-md"
+                    title="Browse more articles"
+                    aria-label="Browse more articles"
+                  >
+                    <Plus className="h-5 w-5 text-gray-700" />
+                  </button>
+                  <button onClick={refreshFavorites} className="rounded-xl bg-[#329ae1] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-all duration-300 hover:bg-[#2580c0] hover:shadow-lg hover:shadow-[#329ae1]/20">
+                    Refresh
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -518,28 +623,43 @@ export default function FavoritesPage() {
                 </button>
               </div>
             )}
+            {selectedCategory && activeTab === 'stories' && (
+              <div className="mb-6 flex items-center gap-3 rounded-2xl border border-blue-100 bg-blue-50/80 px-4 py-3">
+                <Filter className="h-4 w-4 flex-shrink-0 text-[#329ae1]" />
+                <p className="flex-1 text-sm text-blue-700">
+                  Showing saved stories in <span className="font-semibold">{selectedCategory}</span>
+                </p>
+                <button
+                  onClick={() => setSelectedCategory('')}
+                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[#329ae1] transition-colors hover:bg-blue-100 hover:text-[#2580c0]"
+                >
+                  <X className="h-3 w-3" />
+                  Clear
+                </button>
+              </div>
+            )}
 
             {/* Tabs — pill style */}
-            <div className="flex space-x-1 mb-8 bg-gray-100/80 p-1 rounded-2xl w-fit">
-              {['all', 'publishers', 'magazines', 'newspapers', 'stories'].map(tab => {
-                const isActive = activeTab === tab;
-                return (
-                  <button
-                    key={tab}
-                    className={`px-5 py-2.5 rounded-xl text-sm font-medium transition-all duration-300 ${
-                      isActive
-                        ? 'bg-white text-gray-900 shadow-sm'
-                        : 'text-gray-500 hover:text-gray-700 hover:bg-white/60'
-                    }`}
-                    onClick={() => setActiveTab(tab)}
-                  >
-                    {tab.charAt(0).toUpperCase() + tab.slice(1)}
-                    <span className={`ml-1.5 ${isActive ? 'text-gray-400' : 'text-gray-400'}`}>
-                      ({favoriteStats[tab] || 0})
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="mb-8 max-w-full overflow-x-auto">
+              <div className="flex w-max space-x-1 rounded-2xl bg-gray-100/80 p-1">
+                {['all', 'publishers', 'magazines', 'newspapers', 'stories'].map(tab => {
+                  const isActive = activeTab === tab;
+                  return (
+                    <button
+                      key={tab}
+                      className={`whitespace-nowrap rounded-xl px-5 py-2.5 text-sm font-medium transition-all duration-300 ${
+                        isActive
+                          ? 'bg-white text-gray-900 shadow-sm'
+                          : 'text-gray-500 hover:bg-white/60 hover:text-gray-700'
+                      }`}
+                      onClick={() => setActiveTab(tab)}
+                    >
+                      {tab.charAt(0).toUpperCase() + tab.slice(1)}
+                      <span className="ml-1.5 text-gray-400">({favoriteStats[tab] || 0})</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* ── Tab: All ── */}
@@ -667,19 +787,28 @@ export default function FavoritesPage() {
             {/* ── Tabs: magazines / newspapers / stories ── */}
             {!['all', 'publishers'].includes(activeTab) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {getGroupedFavorites(activeTab).length === 0 ? (
+                {filteredFavoriteGroups.length === 0 ? (
                   <div className="col-span-full text-center py-16">
                     <div className="w-20 h-20 bg-gray-100 rounded-2xl flex items-center justify-center mx-auto mb-5">
                       <Heart className="w-10 h-10 text-gray-300" />
                     </div>
-                    <h3 className="text-lg font-semibold text-gray-700 mb-2">No {activeTab.slice(0, -1)} favorites yet</h3>
-                    <p className="text-gray-500 mb-5">Start adding your favorite {activeTab.slice(0, -1)} stories</p>
+                    <h3 className="text-lg font-semibold text-gray-700 mb-2">
+                      {selectedCategory ? `No saved stories in ${selectedCategory}` : `No ${activeTab.slice(0, -1)} favorites yet`}
+                    </h3>
+                    <p className="text-gray-500 mb-5">
+                      {selectedCategory ? 'Choose another category or clear the filter.' : `Start adding your favorite ${activeTab.slice(0, -1)} stories`}
+                    </p>
+                    {selectedCategory && (
+                      <button onClick={() => setSelectedCategory('')} className="mr-2 rounded-xl bg-gray-100 px-5 py-2.5 font-medium text-gray-700 transition-all duration-200 hover:bg-gray-200">
+                        Clear Category
+                      </button>
+                    )}
                     <button onClick={handleAddMore} className="px-6 py-2.5 bg-[#329ae1] text-white rounded-xl hover:bg-[#2580c0] hover:shadow-lg hover:shadow-[#329ae1]/20 transition-all duration-300 font-medium">
                       Browse Stories
                     </button>
                   </div>
                 ) : (
-                  getGroupedFavorites(activeTab).map((publication, index) => (
+                  filteredFavoriteGroups.map((publication, index) => (
                     <Card
                       key={index}
                       className="bg-white rounded-2xl border border-gray-100 shadow-sm hover:shadow-xl hover:-translate-y-1 transition-all duration-300 cursor-pointer group overflow-hidden"
@@ -774,24 +903,37 @@ export default function FavoritesPage() {
                 </div>
               </div>
 
-              <AdSlot label="Sponsored Content" height={250} width={300} preferredType="rectangles" className="max-w-[300px] rounded-2xl overflow-hidden" />
+              <AdSlot label="Sponsored Content" height={250} width={300} preferredType="sidebar_rectangle" className="max-w-[300px] rounded-2xl overflow-hidden" />
 
               <div className="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm">
-                <h3 className="font-bold text-sm mb-4 text-gray-900 tracking-wide uppercase">Share Your Reading</h3>
+                <h3 className="font-bold text-sm mb-4 text-gray-900 tracking-wide uppercase">Share Press Pass</h3>
                 <div className="flex space-x-3">
-                  <button className="flex-1 py-2.5 bg-[#1877F2] text-white rounded-xl hover:bg-[#166fe5] hover:shadow-lg hover:shadow-blue-500/20 transition-all duration-300 flex items-center justify-center shadow-sm">
+                  <button
+                    onClick={() => handleShare('facebook')}
+                    aria-label="Share favorites on Facebook"
+                    className="flex-1 py-2.5 bg-[#1877F2] text-white rounded-xl hover:bg-[#166fe5] hover:shadow-lg hover:shadow-blue-500/20 transition-all duration-300 flex items-center justify-center shadow-sm"
+                  >
                     <Facebook className="w-4 h-4" />
                   </button>
-                  <button className="flex-1 py-2.5 bg-[#0A66C2] text-white rounded-xl hover:bg-[#0958a8] hover:shadow-lg hover:shadow-blue-600/20 transition-all duration-300 flex items-center justify-center shadow-sm">
+                  <button
+                    onClick={() => handleShare('linkedin')}
+                    aria-label="Share favorites on LinkedIn"
+                    className="flex-1 py-2.5 bg-[#0A66C2] text-white rounded-xl hover:bg-[#0958a8] hover:shadow-lg hover:shadow-blue-600/20 transition-all duration-300 flex items-center justify-center shadow-sm"
+                  >
                     <Linkedin className="w-4 h-4" />
                   </button>
-                  <button className="flex-1 py-2.5 bg-[#FF0000] text-white rounded-xl hover:bg-[#cc0000] hover:shadow-lg hover:shadow-red-500/20 transition-all duration-300 flex items-center justify-center shadow-sm">
-                    <Youtube className="w-4 h-4" />
+                  <button
+                    onClick={() => handleShare('native')}
+                    aria-label="Share or copy favorites link"
+                    className="flex-1 py-2.5 bg-[#329ae1] text-white rounded-xl hover:bg-[#2580c0] hover:shadow-lg hover:shadow-blue-500/20 transition-all duration-300 flex items-center justify-center shadow-sm"
+                  >
+                    <Share2 className="w-4 h-4" />
                   </button>
                 </div>
+                {shareMessage && <p className="mt-3 text-center text-xs text-gray-500" aria-live="polite">{shareMessage}</p>}
               </div>
 
-              <AdSlot label="Rectangle Ad" height={250} width={300} preferredType="rectangles" className="max-w-[300px] rounded-2xl overflow-hidden" />
+              <AdSlot label="Sponsored Content" height={250} width={300} preferredType="sidebar_rectangle2" className="max-w-[300px] rounded-2xl overflow-hidden" />
             </div>
           </aside>
 
