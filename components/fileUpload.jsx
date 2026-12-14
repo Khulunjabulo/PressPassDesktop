@@ -6,18 +6,15 @@ export default function FileUpload({
   setFile, 
   uploadProgress, 
   onPreview, 
-  onExtract,
   pdfPublishMode,
-  setPdfPublishMode,
-  onAiProcess // NEW: AI processing callback
+  setPdfPublishMode
 }) {
   const [selectedFile, setSelectedFile] = useState(null)
   const [error, setError] = useState("")
   const [isDragOver, setIsDragOver] = useState(false)
-  const [isExtracting, setIsExtracting] = useState(false)
   const fileInputRef = useRef(null)
 
-  const handleFileChange = async (file) => {
+  const handleFileChange = (file) => {
     setError("");
     
     if (!file) return;
@@ -48,39 +45,6 @@ export default function FileUpload({
       onPreview(previewUrl);
     }
 
-    // ✅ FIXED: Trigger AI processing for extract mode
-    if (pdfPublishMode === 'extract') {
-      console.log('🤖 Triggering AI processing...');
-      
-      if (onAiProcess) {
-        setIsExtracting(true);
-        try {
-          // Call AI processing function
-          await onAiProcess(file);
-        } catch (err) {
-          console.error("AI processing failed:", err);
-          setError("AI processing failed: " + err.message);
-        } finally {
-          setIsExtracting(false);
-        }
-      } else {
-        console.warn('⚠️ onAiProcess callback not provided');
-        // Fallback to basic extraction
-        if (onExtract) {
-          setIsExtracting(true);
-          try {
-            const { extractTextFromPDF, extractArticleInfo } = await import("../lib/pdfExtractor");
-            const text = await extractTextFromPDF(file);
-            const info = extractArticleInfo ? extractArticleInfo(text) : { headline: "", byline: "", location: "" };
-            onExtract(info);
-          } catch (err) {
-            console.error("PDF extraction failed:", err);
-          } finally {
-            setIsExtracting(false);
-          }
-        }
-      }
-    }
   };
 
   const handleInputChange = (e) => {
@@ -112,6 +76,14 @@ export default function FileUpload({
     fileInputRef.current?.click()
   }
 
+  const handleModeSelect = (mode) => {
+    setSelectedFile(null);
+    setError('');
+    setFile(null);
+    setPdfPublishMode(mode);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
   const removeFile = () => {
     setSelectedFile(null)
     setFile(null)
@@ -139,13 +111,13 @@ export default function FileUpload({
                 name="pdfOption"
                 value="extract"
                 checked={pdfPublishMode === 'extract'}
-                onChange={(e) => setPdfPublishMode(e.target.value)}
+                onChange={(e) => handleModeSelect(e.target.value)}
                 className="mt-1 mr-3"
               />
               <div>
                 <div className="font-semibold text-sm">✨ AI Extract & Format</div>
                 <div className="text-xs text-gray-600 mt-1">
-                  AI will detect multiple articles, extract images, and format content
+                  Mark article areas and details on each PDF page before AI extraction
                 </div>
               </div>
             </label>
@@ -157,7 +129,7 @@ export default function FileUpload({
                 name="pdfOption"
                 value="publish-as-is"
                 checked={pdfPublishMode === 'publish-as-is'}
-                onChange={(e) => setPdfPublishMode(e.target.value)}
+                onChange={(e) => handleModeSelect(e.target.value)}
                 className="mt-1 mr-3"
               />
               <div>
@@ -284,15 +256,6 @@ export default function FileUpload({
         )}
       </div>
       
-      {isExtracting && (
-        <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-md">
-          <div className="flex items-center">
-            <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600 mr-2"></div>
-            <p className="text-sm text-blue-600">AI is analyzing your PDF...</p>
-          </div>
-        </div>
-      )}
-
       {pdfPublishMode === 'publish-as-is' && selectedFile && (
         <div className="mt-3 p-3 bg-yellow-50 border border-yellow-200 rounded-md">
           <div className="flex items-start">
@@ -311,8 +274,8 @@ export default function FileUpload({
             <AlertCircle className="w-4 h-4 text-blue-600 mt-0.5 mr-2 flex-shrink-0" />
             <div className="text-xs text-blue-800">
               <strong>AI Mode:</strong> The AI will analyze your PDF to detect multiple articles, 
-              extract images, and match them to the correct content. If multiple articles are found, 
-              you'll see a preview to select which ones to publish.
+              first mark each article and its headline, byline, body text, and image on the PDF pages.
+              You'll review the extracted articles before publishing.
             </div>
           </div>
         </div>

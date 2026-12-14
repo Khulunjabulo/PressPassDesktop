@@ -31,6 +31,7 @@ import { aiPdfProcessor } from '../lib/aiPdfProcessor';
 import { getAuthorizationHeaders } from '@/lib/clientAuth';
 import GrammarChecker from './GrammarChecker';
 import MultiStoryPreview from './MultiStoryPreview';
+import PdfArticleAnnotator from './PdfArticleAnnotator';
 import { useRouter } from 'next/navigation';
 
 import { 
@@ -112,6 +113,7 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   const [showClassifiedsForm, setShowClassifiedsForm] = useState(false);
 
   const [showMultiStoryPreview, setShowMultiStoryPreview] = useState(false);
+  const [showPdfAnnotator, setShowPdfAnnotator] = useState(false);
   const [detectedStories, setDetectedStories] = useState([]);
   const [showGrammarChecker, setShowGrammarChecker] = useState(false);
   const [isProcessingPdf, setIsProcessingPdf] = useState(false);
@@ -130,7 +132,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const [previewError, setPreviewError] = useState("");
   const [immediatePreviewUrl, setImmediatePreviewUrl] = useState(null);
-  const [autofill, setAutofill] = useState({ headline: "", byline: "", location: "" });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pdfPublishMode, setPdfPublishMode] = useState('extract');
 
@@ -192,7 +193,7 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   // PDF iframe preview only in as-is mode
   const showPdfPreview     = isAsIsMode && hasFile && immediatePreviewUrl;
   // Action buttons shown once a file is selected (either mode)
-  const showActionButtons  = hasFile;
+  const showActionButtons  = hasFile && isAsIsMode;
 
   const templateIdToStyle = {
     1: 'fashion',
@@ -229,28 +230,26 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   ];
 
   // ─── AI PDF Processing ────────────────────────────────────────────────────
-  const handleAiPdfProcessing = async (pdfFile) => {
+  const handleAiPdfProcessing = async (pdfFile, annotations) => {
     console.log('🚀 Starting AI PDF Processing');
     
     try {
       setIsProcessingPdf(true);
       setAiProcessingStatus('Analyzing PDF with AI...');
       
-      const result = await aiPdfProcessor.processPDF(pdfFile);
-      
+      const result = await aiPdfProcessor.processPDF(pdfFile, { annotations });
       if (!result.success) {
         throw new Error(result.error || 'PDF processing failed');
       }
       
-      setAiProcessingStatus(`Found ${result.storiesCount} article(s)`);
-      
-      if (result.storiesCount > 1) {
-        setDetectedStories(result.stories);
-        setShowMultiStoryPreview(true);
-      } else if (result.stories.length === 1) {
-        const story = result.stories[0];
-        await applyStoryToForm(story);
+      if (result.storiesCount === 0) {
+        throw new Error('No articles were extracted from the selected regions. Mark article text and try again.');
       }
+
+      setAiProcessingStatus(`Found ${result.storiesCount} article(s)`);
+      setDetectedStories(result.stories);
+      setShowPdfAnnotator(false);
+      setShowMultiStoryPreview(true);
       
       setIsProcessingPdf(false);
       setAiProcessingStatus('');
@@ -260,11 +259,17 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
       setUploadError('AI processing failed: ' + error.message);
       setIsProcessingPdf(false);
       setAiProcessingStatus('');
+      throw error;
     }
   };
 
   const handlePublishMultipleStories = async (selectedStories) => {
   console.log('🚀 Starting to publish multiple stories:', selectedStories.length);
+
+  if (!publisherApproval.canPublish) {
+    setUploadError(`Cannot publish: ${publisherApproval.reason}`);
+    return;
+  }
  
   setIsSubmitting(true);
   const results = { success: [], failed: [] };
@@ -385,41 +390,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || `HTTP error! status: ${response.status}`);
     return result;
-  };
-
-  const applyStoryToForm = async (story) => {
-    setAutofill({
-      headline: story.headline || '',
-      byline: story.byline || '',
-      location: story.location || '',
-    });
-
-    const setField = (id, value) => {
-      const el = document.getElementById(id);
-      if (el) el.value = value || '';
-    };
-
-    setField('headline', story.headline);
-    setField('byline', story.byline);
-    setField('location', story.location);
-    setField('body', story.content);
-
-    if (story.category) setField('section', story.category);
-
-    if (story.images && story.images.length > 0) {
-      const imageUrl = story.images[0].url || story.images[0].base64 || null;
-      setImagePreview(imageUrl);
-      setFormData(prev => ({
-        ...prev,
-        featuredImageUrl: imageUrl,
-        imageCredit: story.imageCredit || prev.imageCredit || '',
-      }));
-    } else {
-      setFormData(prev => ({
-        ...prev,
-        imageCredit: story.imageCredit || prev.imageCredit || '',
-      }));
-    }
   };
 
   useEffect(() => {
@@ -693,7 +663,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
 
       handleSetFile(null);
       setUploadProgress(null);
-      setAutofill({ headline: '', byline: '', location: '' });
 
       setTimeout(() => { onClose?.(); }, 2000);
 
@@ -740,15 +709,20 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   
     if (selectedFile) {
       setUploadError('');
+      setUploadStatus(null);
+      setDetectedStories([]);
+      setShowMultiStoryPreview(false);
+      setShowPdfAnnotator(false);
+      setAiProcessingStatus('');
     } else {
       // File removed — reset everything to default state
       setDetectedStories([]);
       setShowMultiStoryPreview(false);
+      setShowPdfAnnotator(false);
       setAiProcessingStatus('');
       setUploadError('');
       setUploadStatus(null);
       setUploadProgress(null);
-      setAutofill({ headline: '', byline: '', location: '' });
       setImmediatePreviewUrl(null);
 
       const fieldIds = ['headline', 'byline', 'location', 'lead', 'body'];
@@ -1098,10 +1072,8 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
               setFile={handleSetFile}
               uploadProgress={uploadProgress}
               onPreview={handlePreview}
-              onExtract={(data) => setAutofill(data)}
               pdfPublishMode={pdfPublishMode}
               setPdfPublishMode={handleModeChange}
-              onAiProcess={handleAiPdfProcessing}
             />
 
             {/* ══ EXTRACT MODE — only shown after file is selected ══ */}
@@ -1111,12 +1083,12 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
                 <div className="mb-4 p-3 bg-purple-50 border border-purple-200 rounded-md">
                   <button
                     type="button"
-                    onClick={async () => { await handleAiPdfProcessing(file); }}
+                    onClick={() => { setUploadError(''); setShowPdfAnnotator(true); }}
                     className="w-full px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 flex items-center justify-center"
                     disabled={isProcessingPdf}
                   >
                     <Sparkles className="w-4 h-4 mr-2" />
-                    {isProcessingPdf ? 'AI Processing...' : '🧪 Analyse PDF with AI'}
+                    Mark pages & extract articles
                   </button>
                   {aiProcessingStatus && (
                     <p className="text-sm text-purple-700 mt-2 text-center">{aiProcessingStatus}</p>
@@ -1218,19 +1190,16 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
                   <input
                     name="headline" id="headline"
                     placeholder="Enter headline..."
-                    defaultValue={autofill.headline}
                     className="border p-1.5 rounded-md w-full text-xs"
                   />
                   <input
                     name="byline" id="byline"
                     placeholder="Byline Name"
-                    defaultValue={autofill.byline}
                     className="border p-1.5 rounded-md w-full text-xs"
                   />
                   <input
                     name="location" id="location"
                     placeholder="City/Town"
-                    defaultValue={autofill.location}
                     className="border p-1.5 rounded-md w-full text-xs"
                   />
                   <select name="section" id="section" className="border p-1.5 rounded-md w-full text-xs">
@@ -1644,6 +1613,14 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
             updated[storyIndex] = updatedStory;
             setDetectedStories(updated);
           }}
+        />
+      )}
+
+      {showPdfAnnotator && file && (
+        <PdfArticleAnnotator
+          file={file}
+          onExtract={annotations => handleAiPdfProcessing(file, annotations)}
+          onCancel={() => setShowPdfAnnotator(false)}
         />
       )}
 
