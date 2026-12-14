@@ -7,7 +7,6 @@ import { loadPdfJsFromCDN } from '../lib/pdfExtractor';
 const COLORS = ['#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c', '#0891b2'];
 const TOOLS = [
   { id: 'article', label: 'Crop article', icon: FileText, color: '#facc15' },
-  { id: 'continueArticle', label: 'Continue article', icon: ArrowRight, color: '#facc15' },
   { id: 'headline', label: 'Heading', icon: Heading, color: '#06b6d4' },
   { id: 'byline', label: 'Writer', icon: User, color: '#a855f7' },
   { id: 'body', label: 'Text section', icon: FileText, color: '#22c55e' },
@@ -194,24 +193,15 @@ export default function PdfArticleAnnotator({ file, onExtract, onCancel }) {
   };
 
   const applySelection = async rect => {
-    if (activeTool === 'article' || activeTool === 'continueArticle') {
-      const continuing = activeTool === 'continueArticle';
-      if (continuing && !selectedId) return setMessage('Select the article to continue first.');
+    if (activeTool === 'article') {
       const regionText = await readText(rect);
       const part = { page: pageNumber, region: toRatio(rect), regionText };
-      if (continuing) {
-        update(selectedId, article => {
-          const regions = [...article.regions, part].sort((a, b) => a.page - b.page);
-          return { regions, regionText: regions.map(item => item.regionText).filter(Boolean).join('\n') };
-        });
-      } else {
-        const id = `${pageNumber}-${Date.now()}`;
-        setAnnotations(current => [...current, {
-          id, page: pageNumber, regions: [part], regionText, headline: '', byline: '', body: '',
-          marks: [], imageCredit: '', imageCreditConfirmed: false, images: [],
-        }]);
-        setSelectedId(id);
-      }
+      const id = `${pageNumber}-${Date.now()}`;
+      setAnnotations(current => [...current, {
+        id, page: pageNumber, regions: [part], regionText, headline: '', byline: '', body: '',
+        marks: [], imageCredit: '', imageCreditConfirmed: false, images: [],
+      }]);
+      setSelectedId(id);
       if (!regionText) setMessage('Box saved, but no words were read. You can type them in the fields below.');
       return undefined;
     }
@@ -443,13 +433,10 @@ export default function PdfArticleAnnotator({ file, onExtract, onCancel }) {
             <div className="flex justify-between gap-2 border-t pt-3">
               <button type="button" disabled={locked || pageNumber <= 1} onClick={() => setPageNumber(pageNumber - 1)}
                 className="flex items-center gap-1 rounded bg-slate-100 px-2 py-2 text-xs disabled:opacity-40"><ArrowLeft className="h-4 w-4" /> Previous</button>
-              {pageNumber < pageCount ? (
-                <button type="button" disabled={locked} onClick={() => setPageNumber(pageNumber + 1)}
-                  className="flex items-center gap-1 rounded bg-slate-100 px-2 py-2 text-xs disabled:opacity-40">Next page <ArrowRight className="h-4 w-4" /></button>
-              ) : (
-                <button type="button" disabled={locked || !annotations.length} onClick={handleExtract}
-                  className="flex items-center gap-1 rounded bg-green-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"><Check className="h-4 w-4" /> Extract articles</button>
-              )}
+              <button type="button" disabled={locked || !annotations.length} onClick={handleExtract}
+                className="flex items-center gap-1 rounded bg-green-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"><Check className="h-4 w-4" /> Done</button>
+              <button type="button" disabled={locked || pageNumber >= pageCount} onClick={() => setPageNumber(pageNumber + 1)}
+                className="flex items-center gap-1 rounded bg-slate-100 px-2 py-2 text-xs disabled:opacity-40">Next page <ArrowRight className="h-4 w-4" /></button>
             </div>
           </div>
         </div>

@@ -91,14 +91,23 @@ function TemplatePreviewModal({ story, templateId, onClose }) {
 }
 
 // ─── Main component ───────────────────────────────────────────────────────────
-export default function MultiStoryPreview({ stories, onPublish, onCancel, onEditStory }) {
+export default function MultiStoryPreview({
+  stories,
+  onPublish,
+  onCancel,
+  onEditStory,
+  isPublishing: parentIsPublishing = false,
+}) {
   const [selectedStories, setSelectedStories] = useState(stories.map((_, i) => i));
   const [expandedStories, setExpandedStories] = useState([0]);
   const [editingStory,    setEditingStory]    = useState(null);
+  const [isPublishing, setIsPublishing] = useState(false);
   const [storiesData,     setStoriesData]     = useState(
     // seed each story with a default templateId if not already set
     stories.map(s => ({ ...s, templateId: s.templateId || DEFAULT_TEMPLATE_ID }))
   );
+  const publishLockRef = useRef(false);
+  const publishInProgress = isPublishing || parentIsPublishing;
 
   const toggleSelect = (i) =>
     setSelectedStories(p => p.includes(i) ? p.filter(x => x !== i) : [...p, i]);
@@ -123,9 +132,17 @@ export default function MultiStoryPreview({ stories, onPublish, onCancel, onEdit
     if (editingStory === index) setEditingStory(null);
   };
 
-  const handlePublish = () => {
+  const handlePublish = async () => {
+    if (publishLockRef.current || publishInProgress || selectedStories.length === 0) return;
+    publishLockRef.current = true;
+    setIsPublishing(true);
     const selected = selectedStories.map(i => storiesData[i]).filter(Boolean);
-    onPublish(selected);
+    try {
+      await onPublish(selected);
+    } finally {
+      publishLockRef.current = false;
+      setIsPublishing(false);
+    }
   };
 
   const totalImages = storiesData.reduce((a, s) => a + (s.images?.length || 0), 0);
@@ -213,13 +230,38 @@ export default function MultiStoryPreview({ stories, onPublish, onCancel, onEdit
                   Deselect All
                 </button>
                 <button
+                  type="button"
                   onClick={handlePublish}
-                  disabled={selectedStories.length === 0}
-                  className="px-6 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center gap-2 font-semibold text-sm"
+                  disabled={selectedStories.length === 0 || publishInProgress}
+                  aria-busy={publishInProgress}
+                  className={`px-6 py-2.5 text-white rounded-lg disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center gap-2 font-semibold text-sm ${
+                    publishInProgress ? 'bg-indigo-700 cursor-wait' : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
                 >
-                  <CheckCircle className="w-4 h-4" />
-                  Publish {selectedStories.length}{' '}
-                  {selectedStories.length === 1 ? 'Article' : 'Articles'}
+                  {publishInProgress ? (
+                    <span className="flex items-center gap-2" role="status" aria-live="polite">
+                      <span className="relative flex h-5 w-5 items-center justify-center">
+                        <FileText className="h-4 w-4 animate-pulse" />
+                        <span className="absolute -right-0.5 -top-0.5 h-2 w-2 animate-ping rounded-full bg-white" />
+                      </span>
+                      Publishing {selectedStories.length} {selectedStories.length === 1 ? 'article' : 'articles'}…
+                      <span className="flex items-center gap-0.5" aria-hidden="true">
+                        {[0, 1, 2].map(dot => (
+                          <span
+                            key={dot}
+                            className="h-1 w-1 animate-bounce rounded-full bg-white"
+                            style={{ animationDelay: `${dot * 120}ms` }}
+                          />
+                        ))}
+                      </span>
+                    </span>
+                  ) : (
+                    <>
+                      <CheckCircle className="w-4 h-4" />
+                      Publish {selectedStories.length}{' '}
+                      {selectedStories.length === 1 ? 'Article' : 'Articles'}
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -513,7 +555,6 @@ function StoryCard({
             <button
               onClick={() => {
                 setPreviewTemplateId(story.templateId || DEFAULT_TEMPLATE_ID);
-                setExpandedStories && null; // no-op, just show modal
               }}
               className="p-2 text-green-600 hover:bg-green-50 rounded-lg"
               title="Preview with template"
