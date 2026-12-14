@@ -102,6 +102,7 @@ export default function MultiStoryPreview({
   const [expandedStories, setExpandedStories] = useState([0]);
   const [editingStory,    setEditingStory]    = useState(null);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [publishError, setPublishError] = useState('');
   const [storiesData,     setStoriesData]     = useState(
     // seed each story with a default templateId if not already set
     stories.map(s => ({ ...s, templateId: s.templateId || DEFAULT_TEMPLATE_ID }))
@@ -136,9 +137,19 @@ export default function MultiStoryPreview({
     if (publishLockRef.current || publishInProgress || selectedStories.length === 0) return;
     publishLockRef.current = true;
     setIsPublishing(true);
+    setPublishError('');
     const selected = selectedStories.map(i => storiesData[i]).filter(Boolean);
     try {
-      await onPublish(selected);
+      const result = await onPublish(selected);
+      if (result?.failed?.length && !result.success?.length) {
+        setPublishError(
+          result.failed
+            .map(item => `${item.headline || 'Publication'}: ${item.error || 'Could not publish.'}`)
+            .join(' ')
+        );
+      }
+    } catch (error) {
+      setPublishError(error.message || 'An unexpected error occurred while publishing.');
     } finally {
       publishLockRef.current = false;
       setIsPublishing(false);
@@ -182,6 +193,15 @@ export default function MultiStoryPreview({
               ))}
             </div>
           </div>
+
+          {publishError && (
+            <div
+              role="alert"
+              className="mb-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            >
+              <strong className="font-semibold">Publishing failed.</strong> {publishError}
+            </div>
+          )}
 
           {/* ── Story cards ── */}
           <div className="space-y-4 mb-24">

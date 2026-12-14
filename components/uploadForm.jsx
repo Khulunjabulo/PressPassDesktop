@@ -26,14 +26,11 @@ import {
 } from 'lucide-react';
 import FileUpload from "./fileUpload";
 import ClassifiedsUploadForm from "./ClassifiedsUploadForm";
-import { checkPublisherApproval } from '@/lib/publisherAuth';
 import { aiPdfProcessor } from '../lib/aiPdfProcessor';
 import { getAuthorizationHeaders } from '@/lib/clientAuth';
 import GrammarChecker from './GrammarChecker';
 import MultiStoryPreview from './MultiStoryPreview';
 import PdfArticleAnnotator from './PdfArticleAnnotator';
-import { useRouter } from 'next/navigation';
-
 import { 
   FashionMagazineLayout,
   TechBusinessLayout,
@@ -171,11 +168,9 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   const [imagePreview, setImagePreview] = useState(null);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
 
-  const router = useRouter();
-  const [publisherApproval, setPublisherApproval] = useState({ canPublish: false });
-
   const editorRef = useRef(null);
   const fileInputRef = useRef(null);
+  const publishStoriesLockRef = useRef(false);
 
   // ─── Derived state: what to show in the PDF upload panel ─────────────────
   // "extract" mode + no file  → show only mode selector + uploader
@@ -264,85 +259,93 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   };
 
   const handlePublishMultipleStories = async (selectedStories) => {
-  console.log('🚀 Starting to publish multiple stories:', selectedStories.length);
+    const results = { success: [], failed: [] };
 
-  if (!publisherApproval.canPublish) {
-    setUploadError(`Cannot publish: ${publisherApproval.reason}`);
-    return;
-  }
- 
-  setIsSubmitting(true);
-  const results = { success: [], failed: [] };
- 
-  try {
-    for (let i = 0; i < selectedStories.length; i++) {
-      const story = selectedStories[i];
- 
-      try {
-        // Use the template the user chose per-story in MultiStoryPreview;
-        // fall back to the global selectedTemplateId if somehow not set.
-        const resolvedTemplateId = story.templateId || selectedTemplateId;
-        const resolvedStyle      = templateIdToStyle[resolvedTemplateId] || 'classic';
- 
-        const articleData = {
-          title:           story.headline     || 'Untitled Article',
-          subtitle:        '',
-          author:          story.byline       || currentUser?.companyName || 'Unknown Author',
-          authorTitle:     '',
-          category:        story.category     || 'general',
-          tags:            story.tags         || [],
-          featuredImageUrl: story.images?.[0]?.url || null,
-          imageUrl:         story.images?.[0]?.url || null,
-          imageCredit:     story.imageCredit  || '',
-          imageCaption:    '',
-          content:         story.content      || '',
-          metaDescription: story.content?.substring(0, 160) || '',
-          publishNow:      true,
-          allowComments:   true,
-          sendNewsletter:  false,
-          isDraft:         false,
-          wordCount:       story.content?.split(/\s+/).filter(w => w.length > 0).length || 0,
-          readingTime:     Math.ceil((story.content?.split(/\s+/).filter(w => w.length > 0).length || 0) / 200) || 1,
-          publisherId:     currentUser.uid,
-          publisherName:   currentUser.companyName || 'Unknown Publisher',
-          // ↓ per-story template (the key change)
-          templateId:      resolvedTemplateId,
-          style:           resolvedStyle,
-          templateCredit:  templateCredit || '',
-        };
- 
-        await submitArticle(false, articleData);
-        results.success.push(story.headline);
- 
-      } catch (error) {
-        console.error('❌ Failed to publish story:', story.headline, error);
-        results.failed.push({ headline: story.headline, error: error.message });
+    if (publishStoriesLockRef.current) {
+      const error = 'A publish request is already in progress.';
+      return { ...results, failed: [{ headline: 'Publication', error }] };
+    }
+
+    publishStoriesLockRef.current = true;
+    setIsSubmitting(true);
+    setUploadError('');
+    setUploadStatus(null);
+    console.log('🚀 Starting to publish multiple stories:', selectedStories.length);
+
+    try {
+      for (const story of selectedStories) {
+        try {
+          const resolvedTemplateId = story.templateId || selectedTemplateId;
+          const resolvedStyle = templateIdToStyle[resolvedTemplateId] || 'classic';
+          const wordCount = story.content?.split(/\s+/).filter(word => word.length > 0).length || 0;
+
+          const articleData = {
+            title: story.headline || 'Untitled Article',
+            subtitle: '',
+            author: story.byline || currentUser?.companyName || 'Unknown Author',
+            authorTitle: '',
+            category: story.category || 'general',
+            tags: story.tags || [],
+            featuredImageUrl: story.images?.[0]?.url || null,
+            imageUrl: story.images?.[0]?.url || null,
+            imageCredit: story.imageCredit || '',
+            imageCaption: '',
+            content: story.content || '',
+            metaDescription: story.content?.substring(0, 160) || '',
+            publishNow: true,
+            allowComments: true,
+            sendNewsletter: false,
+            isDraft: false,
+            wordCount,
+            readingTime: Math.ceil(wordCount / 200) || 1,
+            publisherId: currentUser?.uid,
+            publisherName: currentUser?.companyName || 'Unknown Publisher',
+            templateId: resolvedTemplateId,
+            style: resolvedStyle,
+            templateCredit: templateCredit || '',
+          };
+
+          await submitArticle(false, articleData);
+          results.success.push(story.headline || 'Untitled Article');
+        } catch (error) {
+          console.error('❌ Failed to publish story:', story.headline, error);
+          results.failed.push({
+            headline: story.headline || 'Untitled Article',
+            error: error.message || 'An unexpected error occurred.',
+          });
+        }
       }
+
+      if (results.success.length > 0) {
+        setUploadStatus({
+          type: 'success',
+          message: `Successfully published ${results.success.length} article(s): ${results.success.join(', ')}`,
+        });
+        setShowMultiStoryPreview(false);
+        setDetectedStories([]);
+        setFile(null);
+        if (results.failed.length === 0) {
+          setTimeout(() => { onClose?.(); }, 2000);
+        }
+      }
+
+      if (results.failed.length > 0) {
+        const failedList = results.failed.map(item => `${item.headline}: ${item.error}`).join(' | ');
+        setUploadError(`Failed to publish ${results.failed.length} article(s): ${failedList}`);
+      }
+
+      return results;
+    } catch (error) {
+      console.error('💥 Error publishing stories:', error);
+      const failure = { headline: 'Publication', error: error.message || 'An unexpected error occurred.' };
+      results.failed.push(failure);
+      setUploadError(`Failed to publish articles: ${failure.error}`);
+      return results;
+    } finally {
+      publishStoriesLockRef.current = false;
+      setIsSubmitting(false);
     }
- 
-    if (results.success.length > 0) {
-      setUploadStatus({
-        type: 'success',
-        message: `Successfully published ${results.success.length} article(s): ${results.success.join(', ')}`,
-      });
-      setShowMultiStoryPreview(false);
-      setDetectedStories([]);
-      setFile(null);
-      setTimeout(() => { onClose?.(); }, 2000);
-    }
- 
-    if (results.failed.length > 0) {
-      const failedList = results.failed.map(f => `${f.headline}: ${f.error}`).join(' | ');
-      setUploadError(`Failed to publish ${results.failed.length} article(s): ${failedList}`);
-    }
- 
-  } catch (error) {
-    console.error('💥 Error publishing stories:', error);
-    setUploadError('Failed to publish articles: ' + error.message);
-  } finally {
-    setIsSubmitting(false);
-  }
-};
+  };
 
   const submitArticle = async (isDraft = false, customArticleData = null) => {
     const authToken = await getAuthToken();
@@ -388,7 +391,9 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
     });
 
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `HTTP error! status: ${response.status}`);
+    if (!response.ok || result.success === false) {
+      throw new Error(result.error || `HTTP error! status: ${response.status}`);
+    }
     return result;
   };
 
@@ -400,13 +405,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
       }
     }
   }, [formData.author, currentUser]);
-
-  useEffect(() => {
-    if (currentUser) {
-      const approval = checkPublisherApproval(currentUser);
-      setPublisherApproval(approval);
-    }
-  }, [currentUser]);
 
   useEffect(() => {
     const loadUserData = async () => {
@@ -480,39 +478,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
 
   const handlePreview = (previewUrl) => {
     setImmediatePreviewUrl(previewUrl);
-  };
-
-  const ApprovalStatusBanner = () => {
-    if (publisherApproval.canPublish) return null;
-    return (
-      <div className="mb-6 p-4 bg-yellow-50 border-l-4 border-yellow-400 rounded-md">
-        <div className="flex items-start">
-          <AlertCircle className="h-5 w-5 text-yellow-400 flex-shrink-0" />
-          <div className="ml-3">
-            <h3 className="text-sm font-medium text-yellow-800">Publishing Restricted</h3>
-            <div className="mt-2 text-sm text-yellow-700">
-              {publisherApproval.reason === 'Profile incomplete' && (
-                <div>
-                  <p>Please complete your publisher profile to proceed with approval.</p>
-                  <button onClick={() => router.push('/print-media/profile')} className="mt-2 bg-yellow-600 text-white px-4 py-2 rounded-md text-sm hover:bg-yellow-700">
-                    Complete Profile
-                  </button>
-                </div>
-              )}
-              {publisherApproval.reason === 'Waiting for admin approval' && (
-                <div>
-                  <p>Your publisher account is under review. You can create drafts but cannot publish until approved.</p>
-                  <p className="text-xs mt-1">Status: {publisherApproval.status}</p>
-                </div>
-              )}
-              {publisherApproval.reason === 'Not a publisher account' && (
-                <p>Only approved publishers can create articles.</p>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-    );
   };
 
   const getAuthToken = async () => {
@@ -675,11 +640,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   };
 
   const handleUploadSubmit = async (action = 'publish') => {
-    if (action === 'publish' && !publisherApproval.canPublish) {
-      setUploadError(`Cannot publish: ${publisherApproval.reason}`);
-      return;
-    }
-
     if (!file) {
       setUploadError("Please select a PDF file to upload.");
       return;
@@ -890,11 +850,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
   const handleManualSubmit = async (e, isDraft = false) => {
     e.preventDefault();
     
-    if (!isDraft && !publisherApproval.canPublish) {
-      setErrors(prev => ({ ...prev, submit: `Cannot publish: ${publisherApproval.reason}` }));
-      return;
-    }
-
     setManualStatus(null);
     setErrors({});
     
@@ -1048,8 +1003,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
                 </button>
               </div>
             </div>
-
-            <ApprovalStatusBanner />
 
             {/* Status banners */}
             <StatusBanner
@@ -1242,25 +1195,14 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
                   {isSubmitting ? "Submitting..." : "SUBMIT FOR REVIEW"}
                 </button>
                 
-                {publisherApproval.canPublish ? (
-                  <button
-                    type="button"
-                    onClick={() => handleUploadSubmit('publish')}
-                    className="bg-red-600 text-white px-3 py-1.5 rounded-md hover:bg-red-700 transition-colors text-xs w-full sm:w-auto disabled:opacity-50"
-                    disabled={isSubmitting || !currentUser}
-                  >
-                    {isSubmitting ? "Publishing..." : "PUBLISH NOW"}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled
-                    className="bg-gray-400 text-white px-3 py-1.5 rounded-md cursor-not-allowed text-xs w-full sm:w-auto"
-                    title={publisherApproval.reason}
-                  >
-                    PUBLISH RESTRICTED
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleUploadSubmit('publish')}
+                  className="bg-red-600 text-white px-3 py-1.5 rounded-md hover:bg-red-700 transition-colors text-xs w-full sm:w-auto disabled:opacity-50"
+                  disabled={isSubmitting || !currentUser}
+                >
+                  {isSubmitting ? "Publishing..." : "PUBLISH NOW"}
+                </button>
               </div>
             )}
 
@@ -1280,8 +1222,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
                 )}
               </div>
             </div>
-
-            <ApprovalStatusBanner />
 
             {currentUser && (
               <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-md">
@@ -1560,16 +1500,10 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
                   className="flex-1 px-6 py-2 bg-gray-500 text-white rounded-md hover:bg-gray-600 transition-colors flex items-center justify-center disabled:opacity-50 w-full sm:w-auto">
                   <Save className="w-4 h-4 mr-2" />{isSubmitting ? 'Saving...' : 'Save Draft'}
                 </button>
-                {publisherApproval.canPublish ? (
-                  <button type="submit" disabled={isSubmitting || !currentUser}
-                    className="flex-1 px-6 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors flex items-center justify-center disabled:opacity-50 w-full sm:w-auto">
-                    <Send className="w-4 h-4 mr-2" />{isSubmitting ? 'Publishing...' : 'Publish Article'}
-                  </button>
-                ) : (
-                  <button type="button" disabled className="flex-1 px-6 py-2 bg-gray-400 text-white rounded-md cursor-not-allowed flex items-center justify-center w-full sm:w-auto" title={publisherApproval.reason}>
-                    <Send className="w-4 h-4 mr-2" />Publishing Restricted
-                  </button>
-                )}
+                <button type="submit" disabled={isSubmitting || !currentUser}
+                  className="flex-1 px-6 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors flex items-center justify-center disabled:opacity-50 w-full sm:w-auto">
+                  <Send className="w-4 h-4 mr-2" />{isSubmitting ? 'Publishing...' : 'Publish Article'}
+                </button>
               </div>
 
               {process.env.NODE_ENV === 'development' && currentUser && (
@@ -1577,8 +1511,6 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
                   <h4 className="font-medium text-gray-800 mb-2">Debug Info:</h4>
                   <p><strong>User ID:</strong> {currentUser.uid}</p>
                   <p><strong>Company:</strong> {currentUser.companyName || 'Not set'}</p>
-                  <p><strong>Can Publish:</strong> {publisherApproval.canPublish ? 'Yes' : 'No'}</p>
-                  <p><strong>Restriction Reason:</strong> {publisherApproval.reason || 'None'}</p>
                   <p><strong>Featured Image URL:</strong> {formData.featuredImageUrl || 'Not uploaded'}</p>
                   <p><strong>Template ID:</strong> {selectedTemplateId}</p>
                   <p><strong>PDF Mode:</strong> {pdfPublishMode}</p>
@@ -1607,6 +1539,7 @@ export default function FlipCardUploadForm({ onSubmit, onClose }) {
         <MultiStoryPreview
           stories={detectedStories}
           onPublish={handlePublishMultipleStories}
+          isPublishing={isSubmitting}
           onCancel={() => { setShowMultiStoryPreview(false); }}
           onEditStory={(storyIndex, updatedStory) => {
             const updated = [...detectedStories];

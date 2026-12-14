@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { getFirestoreDb } from '../../../lib/firebase-admin';
 import { Timestamp } from 'firebase-admin/firestore';
 import { v2 as cloudinary } from 'cloudinary';
-import { authenticateRequest, hasPublisherApproval } from '../../../lib/serverAuth';
+import { authenticateRequest } from '../../../lib/serverAuth';
 
 const MAX_PDF_SIZE_BYTES = 20 * 1024 * 1024;
 const PDF_SIGNATURE = Buffer.from('%PDF-');
@@ -65,9 +65,6 @@ export async function POST(req) {
     const author = formData.get('author');
     const isDraftValue = formData.get('isDraft');
     const isDraft = isDraftValue === 'true';
-    if (!isDraft && !hasPublisherApproval(identity.profile)) {
-      return NextResponse.json({ success: false, error: 'Publisher approval is required to publish' }, { status: 403 });
-    }
 
     // Validation
     if (!pdfFile || typeof pdfFile.arrayBuffer !== 'function' || !submittedPublisherId) {
